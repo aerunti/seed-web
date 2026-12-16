@@ -1,0 +1,17 @@
+# SeedWeb reference Caddy reverse proxy: TLS termination to loopback HTTP/1.1.
+# `tls internal` provisions a local CA certificate for localhost; production
+# deployments should use a publicly trusted certificate instead. The global
+# http_port keeps the HTTP-to-HTTPS redirect listener off privileged port 80
+# so the example also runs in rootless containers.
+{
+	admin localhost:2021
+	http_port 18094
+	https_port 18093
+}
+localhost:18093 {
+	tls internal
+	request_body {
+		max_size 64KB
+	}
+	reverse_proxy 127.0.0.1:18181
+}

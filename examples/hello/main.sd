@@ -1,0 +1,173 @@
+import "../../src/seed_web.sd";
+import "../../src/http/src/http.sd";
+import "../../src/password/src/password.sd";
+import "../../src/web_template/src/web_template.sd";
+
+fn render_page(template: string, keys: List[string],
+    values: List[string]) -> string {
+  let output = "";
+  if !web_template_render(template, keys, values, ref output) {
+    return "";
+  }
+  return output;
+}
+
+fn handle(socket: file, request: HttpRequest, request_id: string,
+          methods: List[string], paths: List[string], handlers: List[string],
+          permissions: List[string], chain: WebMiddlewareChain) {
+  let context = web_framework_request_context(request, request_id);
+  let guest = List[string]();
+  let locales = List[string]();
+  push(ref locales, "pt-BR");
+  push(ref locales, "en");
+  let route_status = web_framework_middleware_run(ref context, chain,
+      methods, paths, handlers, permissions, guest, locales, "pt-BR");
+
+  let status = 200;
+  let reason = "OK";
+  let content_type = "text/html; charset=utf-8";
+  let body = "";
+  if route_status == 400 {
+    status = 400; reason = "Bad Request";
+    content_type = "text/plain; charset=utf-8";
+    body = "Requisição inválida";
+  } else if route_status == 404 {
+    status = 404; reason = "Not Found";
+    content_type = "text/plain; charset=utf-8";
+    body = "Página não encontrada";
+  } else if route_status == 403 {
+    status = 403; reason = "Forbidden";
+    content_type = "text/plain; charset=utf-8";
+    body = "Acesso negado";
+  } else if context.handler == "home" {
+    let locale = context.locale;
+    let intro = "Servidor SeedWeb funcionando.";
+    let demands_label = "Ver demandas";
+    if locale == "en" {
+      intro = "SeedWeb server is running.";
+      demands_label = "View demands";
+    }
+    let keys = List[string]();
+    push(ref keys, "locale"); push(ref keys, "title");
+    push(ref keys, "intro"); push(ref keys, "demands_label");
+    let values = List[string]();
+    push(ref values, locale); push(ref values, "SeedWeb");
+    push(ref values, intro); push(ref values, demands_label);
+    body = render_page(
+        "<!doctype html><html lang=\"{{locale}}\"><meta charset=\"utf-8\">" +
+        "<title>{{title}}</title><h1>{{title}}</h1><p>{{intro}}</p>" +
+        "<p><a href=\"/demandas\">{{demands_label}}</a></p></html>",
+        keys, values);
+    if body == "" { status = 500; reason = "Internal Server Error"; }
+  } else if context.handler == "demands.list" {
+    let heading = "Demandas";
+    let intro = "Exemplo protegido por RBAC.";
+    if context.locale == "en" {
+      heading = "Demands";
+      intro = "RBAC-protected example.";
+    }
+    let keys = List[string]();
+    push(ref keys, "locale"); push(ref keys, "heading");
+    push(ref keys, "intro");
+    let values = List[string]();
+    push(ref values, context.locale); push(ref values, heading);
+    push(ref values, intro);
+    body = render_page(
+        "<!doctype html><html lang=\"{{locale}}\"><meta charset=\"utf-8\">" +
+        "<title>{{heading}}</title><h1>{{heading}}</h1><p>{{intro}}</p></html>",
+        keys, values);
+    if body == "" { status = 500; reason = "Internal Server Error"; }
+  } else {
+    status = 500; reason = "Internal Server Error";
+    content_type = "text/plain; charset=utf-8";
+    body = "Handler não encontrado";
+  }
+
+  let response = web_framework_response(status, reason, content_type, body);
+  let secure_headers = web_framework_response_security_headers(ref response,
+      false);
+  if request_id != "" {
+    web_framework_response_header(ref response, "X-Request-ID", request_id);
+  }
+  match web_framework_response_encode(response) {
+    Result.Ok(encoded) => {
+      match http_write_all(ref socket, encoded) {
+        Result.Ok(sent) => { }
+        Result.Err(error) => { }
+      }
+    }
+    Result.Err(error) => {
+      let fallback_headers = List[string]();
+      if request_id != "" {
+        push(ref fallback_headers, "X-Request-ID: " + request_id);
+      }
+      let fallback = http_response_headers(500, "Internal Server Error",
+          "text/plain; charset=utf-8", fallback_headers, "response error", false);
+      match http_write_all(ref socket, fallback) {
+        Result.Ok(sent) => { }
+        Result.Err(write_error) => { }
+      }
+    }
+  }
+  print(web_framework_request_log_json(request_id, request.method,
+      context.handler, status));
+  close(socket);
+}
+
+fn main() {
+  let args_list = args();
+  if len(args_list) != 1 { die("usage: hello PORT"); }
+  let port = int(get(ref args_list, 0));
+  let methods = List[string]();
+  let paths = List[string]();
+  let handlers = List[string]();
+  let permissions = List[string]();
+  if !web_framework_route_add(ref methods, ref paths, ref handlers,
+      ref permissions, "GET", "/", "home", "") {
+    die("could not register home route");
+  }
+  if !web_framework_route_add(ref methods, ref paths, ref handlers,
+      ref permissions, "GET", "/demandas", "demands.list", "demand.read") {
+    die("could not register demands route");
+  }
+  // Fail at startup when a registered handler has no dispatch case.
+  let dispatched = List[string]();
+  push(ref dispatched, "home");
+  push(ref dispatched, "demands.list");
+  if !web_framework_routes_dispatch_complete(methods, paths, handlers,
+      permissions, dispatched) {
+    die("dispatch table does not cover registered handlers");
+  }
+  let middleware = web_framework_middleware_chain();
+  if !web_framework_middleware_add(ref middleware, "request_id") ||
+     !web_framework_middleware_add(ref middleware, "locale") ||
+     !web_framework_middleware_add(ref middleware, "route.authorization") {
+    die("could not register middleware chain");
+  }
+  let address = buffer(4);
+  address[0] = 127; address[3] = 1;
+  match net_listen(address, port) {
+    Result.Err(error) => { die("server failed to listen: " + error); }
+    Result.Ok(listener) => {
+      print("SeedWeb listening on 127.0.0.1:" + str(port));
+      let served = 0;
+      while served < 10 {
+        match net_accept(listener) {
+          Result.Err(error) => { close(listener); die("accept failed: " + error); }
+          Result.Ok(socket) => {
+            let request = http_read_request(ref socket);
+            let request_id = "";
+            match secure_random_hex(16) {
+              Result.Ok(value) => { request_id = value; }
+              Result.Err(error) => { }
+            }
+            handle(socket, request, request_id, methods, paths,
+                handlers, permissions, middleware);
+            served = served + 1;
+          }
+        }
+      }
+      close(listener);
+    }
+  }
+}

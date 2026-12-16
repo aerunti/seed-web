@@ -1,0 +1,69 @@
+import "../../src/seed_web.sd";
+
+fn main() {
+  let registry = web_framework_module_registry();
+  let no_dependencies = List[string]();
+  let needs_identity = List[string](); push(ref needs_identity, "identity");
+
+  if !web_framework_registry_module_add(ref registry, "demands", needs_identity) ||
+     !web_framework_registry_module_add(ref registry, "identity", no_dependencies) {
+    die("could not register application modules");
+  }
+  if !web_framework_registry_permission_add(ref registry, "demands",
+      "demands.read", "permission.demands.read") {
+    die("could not register demands permission");
+  }
+  if !web_framework_registry_route_add(ref registry, "identity", "GET",
+      "/login", "identity.login", "") ||
+     !web_framework_registry_route_add(ref registry, "demands", "GET",
+      "/demandas", "demands.list", "demands.read") {
+    die("could not register module-owned routes");
+  }
+  if !web_framework_registry_navigation_add(ref registry, "identity",
+      "/login", "nav.login", "", 10) ||
+     !web_framework_registry_navigation_add(ref registry, "demands",
+      "/demandas", "nav.demands", "demands.read", 20) {
+    die("could not register module navigation");
+  }
+
+  let activation_order = List[string]();
+  match web_framework_registry_validate(registry, ref activation_order) {
+    Result.Ok(valid) => { }
+    Result.Err(error) => { die("module registry is invalid: " + error); }
+  }
+
+  let guest = List[string]();
+  let reader = List[string](); push(ref reader, "demands.read");
+  if web_framework_registry_route_resolve(registry, "GET", "/demandas", guest) != -2 {
+    die("demands route must fail closed for guests");
+  }
+  if web_framework_registry_route_resolve(registry, "GET", "/demandas", reader) < 0 {
+    die("authorized demands route was not registered");
+  }
+
+  let menu_order = List[int]();
+  if !web_framework_registry_navigation_order(registry, ref menu_order) {
+    die("could not sort module menu");
+  }
+  let guest_count = 0; let reader_count = 0; let i = 0;
+  while i < len(menu_order) {
+    let index = get(ref menu_order, i);
+    if web_framework_registry_navigation_authorized(registry, index, guest) {
+      print("guest-menu=" + web_framework_registry_navigation_label(registry, index));
+      guest_count = guest_count + 1;
+    }
+    if web_framework_registry_navigation_authorized(registry, index, reader) {
+      print("reader-menu=" + web_framework_registry_navigation_label(registry, index));
+      reader_count = reader_count + 1;
+    }
+    i = i + 1;
+  }
+  if guest_count != 1 || reader_count != 2 {
+    die("module navigation did not respect permission visibility");
+  }
+  i = 0;
+  while i < len(activation_order) {
+    print("module=" + get(ref activation_order, i));
+    i = i + 1;
+  }
+}

@@ -1,0 +1,36 @@
+import "std.os";
+fn main() {
+  let mask = buffer(8);
+  mask[0] = 2; mask[1] = 64;
+  let previous = buffer(8);
+  unsafe { let blocked = syscall(14, 0, bytes_ptr(mask), bytes_ptr(previous), 8, 0, 0); }
+  let signal_fd = 0;
+  unsafe { signal_fd = syscall(289, 0 - 1, bytes_ptr(mask), 8, 526336, 0, 0); }
+  let address = buffer(4); address[0] = 127; address[3] = 1;
+  match net_listen(address, 18222) {
+    Result.Err(e) => { die(e); }
+    Result.Ok(listener) => {
+      let wake_address = buffer(4); wake_address[0] = 127; wake_address[3] = 1;
+      match net_listen(wake_address, 0) {
+        Result.Err(e) => { die(e); }
+        Result.Ok(wake) => {
+          let listener_fd = 0; let wake_fd = 0; let pid = 0;
+          unsafe {
+            listener_fd = file_fd(listener); wake_fd = file_fd(wake);
+            pid = syscall(39, 0, 0, 0, 0, 0, 0);
+          }
+          let fds = buffer(24);
+          fds[0] = listener_fd; fds[8] = wake_fd; fds[16] = signal_fd;
+          fds[4] = 1; fds[12] = 1; fds[20] = 1; // POLLIN
+          fds[6] = 0; fds[14] = 0; fds[22] = 0;
+          print("ready pid=" + str(pid));
+          let polled = 0;
+          unsafe { polled = syscall(7, bytes_ptr(fds), 3, 0 - 1, 0, 0, 0); }
+          print("poll=" + str(polled));
+          print("revents main=" + str(fds[6]) + " wake=" + str(fds[14]) +
+              " signal=" + str(fds[22]));
+        }
+      }
+    }
+  }
+}

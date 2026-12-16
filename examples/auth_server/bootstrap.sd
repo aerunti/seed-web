@@ -1,0 +1,51 @@
+import "../../src/postgres/src/postgres_ffi.sd";
+import "../../src/web_auth/src/web_auth_postgres_libpq.sd";
+import "../../src/datetime/src/datetime.sd";
+
+fn main() {
+  let a = args();
+  if len(a) != 3 {
+    die("usage: auth_bootstrap PG_CONNINFO EMAIL DISPLAY_NAME; omit password from PG_CONNINFO and configure libpq .pgpass; user password is read from stdin");
+  }
+  let input = buffer(4096);
+  let count = 0;
+  unsafe { count = syscall(0, 0, bytes_ptr(input), 4096, 0, 0, 0); }
+  if count <= 0 { die("could not read password from stdin"); }
+  if count > 0 && input[count - 1] == 10 { count = count - 1; }
+  if count > 0 && input[count - 1] == 13 { count = count - 1; }
+  let password = string_from_bytes(input, count);
+  let db = pgf_open(get(ref a, 0));
+  if db == 0 { die("database connection failed: " + pgf_open_error()); }
+  match web_auth_postgres_libpq_migrate(db, time_now_seconds()) {
+    Result.Err(error) => { pgf_close(db); die(error); }
+    Result.Ok(done) => { }
+  }
+  let user_id = 0;
+  match web_auth_postgres_libpq_user_create(db, get(ref a, 1),
+      get(ref a, 2), password, time_now_seconds()) {
+    Result.Ok(id) => { user_id = id; }
+    Result.Err(error) => { pgf_close(db); die("user creation failed: " + error); }
+  }
+  match web_auth_postgres_libpq_role_create(db, "demands", "Demand manager") {
+    Result.Err(error) => { pgf_close(db); die(error); }
+    Result.Ok(created) => { }
+  }
+  match web_auth_postgres_libpq_user_assign_role(db, user_id, "demands",
+      time_now_seconds()) {
+    Result.Err(error) => { pgf_close(db); die(error); }
+    Result.Ok(assigned) => { }
+  }
+  match web_auth_postgres_libpq_role_grant(db, "demands", "demand.read",
+      time_now_seconds()) {
+    Result.Err(error) => { pgf_close(db); die(error); }
+    Result.Ok(granted) => { }
+  }
+  match web_auth_postgres_libpq_role_grant(db, "demands", "demand.create",
+      time_now_seconds()) {
+    Result.Err(error) => { pgf_close(db); die(error); }
+    Result.Ok(granted) => {
+      pgf_close(db);
+      print("created account " + get(ref a, 1) + " with demand.read and demand.create");
+    }
+  }
+}

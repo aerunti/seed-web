@@ -1,0 +1,41 @@
+import "../../src/web_auth/src/web_auth.sd";
+
+fn main() {
+  let hashed = password_hash("demo-only-password");
+  let password_record = "";
+  match hashed {
+    Result.Ok(value) => { password_record = value; }
+    Result.Err(error) => { die("hash failed: " + error); }
+  }
+  if !password_verify(password_record, "demo-only-password") {
+    die("password verification failed");
+  }
+
+  let token_result = web_auth_token_new();
+  let token = "";
+  match token_result {
+    Result.Ok(value) => { token = value; }
+    Result.Err(error) => { die("session token generation failed: " + error); }
+  }
+  let digest_result = web_auth_token_hash(token);
+  let digest = "";
+  match digest_result {
+    Result.Ok(value) => { digest = value; }
+    Result.Err(error) => { die("session digest failed: " + error); }
+  }
+  if !web_auth_token_matches(token, digest) {
+    die("session token did not match its stored digest");
+  }
+  match web_auth_session_cookie(token, 3600, true) {
+    Result.Ok(cookie) => {
+      if len(cookie) == 0 { die("empty session cookie"); }
+    }
+    Result.Err(error) => { die("session cookie failed: " + error); }
+  }
+  let csrf = web_auth_csrf_token();
+  match csrf {
+    Result.Ok(value) => { if len(value) != 64 { die("invalid CSRF token"); } }
+    Result.Err(error) => { die("CSRF generation failed: " + error); }
+  }
+  print("ok");
+}

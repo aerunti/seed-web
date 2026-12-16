@@ -1,0 +1,38 @@
+[package]
+name = "seed_web"
+version = "0.1.0"
+kind = "lib"
+
+[dependencies]
+http = "src/http"
+net = "src/net"
+io = "src/io"
+db = "src/db"
+sqlite = "src/sqlite"
+mysql = "src/mysql"
+postgres = "src/postgres"
+persist = "src/persist"
+
+
+
+datetime = "src/datetime"
+json = "src/json"
+i18n = "src/i18n"
+crypto = "src/crypto"
+text = "src/text"
+fs = "src/fs"
+password = "src/password"
+bignum = "src/bignum"
+asn1 = "src/asn1"
+rsa = "src/rsa"
+jwt = "src/jwt"
+web_auth_oidc = "src/web_auth_oidc"
+web_auth_oidc_config = "src/web_auth_oidc_config"
+
+web_framework = "src/web_framework"
+web_auth = "src/web_auth"
+
+
+
+
+web_template = "src/web_template"

@@ -1,0 +1,181 @@
+// CRUD module example: versioned migration, repository over the neutral
+// persist contract, input validation, permission-gated routes, and escaped
+// template rendering. Runs on SQLite locally and on PostgreSQL/MySQL through
+// the same persist contract.
+import "../../src/seed_web.sd";
+import "../../src/persist/src/persist.sd";
+
+const CRUD_TITLE_MAX = 120;
+const CRUD_PRIORITY_MAX = 5;
+
+pub fn crud_migrate(ref handle: DbHandle, ref socket: file,
+    applied_at: string) -> Result[bool, string] {
+  let statements = List[string]();
+  push(ref statements,
+      "create table crud_items (id integer primary key, " +
+      "title varchar(120) not null, priority integer not null)");
+  return db_migrate_apply(ref handle, ref socket, "crud_items", 1,
+      statements, applied_at);
+}
+
+pub fn crud_register(ref registry: WebModuleRegistry) -> bool {
+  let no_dependencies = List[string]();
+  if !web_framework_registry_module_add(ref registry, "items",
+      no_dependencies) { return false; }
+  if !web_framework_registry_permission_add(ref registry, "items",
+      "items.read", "nav.items") { return false; }
+  if !web_framework_registry_permission_add(ref registry, "items",
+      "items.create", "nav.items") { return false; }
+  if !web_framework_registry_route_add(ref registry, "items", "GET",
+      "/items", "items.list", "items.read") { return false; }
+  if !web_framework_registry_route_add(ref registry, "items", "POST",
+      "/items", "items.create", "items.create") { return false; }
+  return true;
+}
+
+pub fn crud_validate_item(id: int, title: string, priority: int,
+    ref fields: List[string], ref messages: List[string]) -> bool {
+  let ok = true;
+  if id <= 0 {
+    push(ref fields, "id");
+    push(ref messages, "id must be positive");
+    ok = false;
+  }
+  if !web_framework_validate_required(title, "title",
+      "title is required", ref fields, ref messages) { ok = false; }
+  if len(title) > 0 &&
+     !web_framework_validate_max_length(title, CRUD_TITLE_MAX, "title",
+         "title is too long", ref fields, ref messages) { ok = false; }
+  if priority < 1 || priority > CRUD_PRIORITY_MAX {
+    push(ref fields, "priority");
+    push(ref messages, "priority must be between 1 and 5");
+    ok = false;
+  }
+  return ok;
+}
+
+pub fn crud_item_create(ref handle: DbHandle, ref socket: file, id: int,
+    title: string, priority: int) -> Result[bool, string] {
+  let fields = List[string](); let messages = List[string]();
+  if !crud_validate_item(id, title, priority, ref fields, ref messages) {
+    return Result.Err(web_framework_validation_errors_json(fields, messages));
+  }
+  let params = List[DbValue]();
+  push(ref params, db_int(id));
+  push(ref params, db_text(title));
+  push(ref params, db_int(priority));
+  let inserted = db_run(ref handle, ref socket,
+      "insert into crud_items (id, title, priority) values (?, ?, ?)",
+      params);
+  if !db_result_ok(ref inserted) {
+    return Result.Err("{\"errors\":{\"item\":\"create failed\"}}");
+  }
+  return Result.Ok(true);
+}
+
+pub fn crud_item_list(ref handle: DbHandle, ref socket: file, page: int,
+    page_size: int) -> DbResult {
+  let no_params = List[DbValue]();
+  return db_query_page(ref handle, ref socket,
+      "select id, title, priority from crud_items order by id",
+      no_params, page, page_size);
+}
+
+pub fn crud_render_list(ref result: DbResult, page: int) -> string {
+  if !db_result_ok(ref result) { return ""; }
+  let keys = List[string](); let values = List[string]();
+  let rows = db_result_row_count(ref result);
+  let r = 0;
+  while r < rows {
+    let base = "item_" + str(r);
+    let id = ""; let title = ""; let priority = "";
+    if !db_row_text(ref result, r, 0, ref id) ||
+       !db_row_text(ref result, r, 1, ref title) ||
+       !db_row_text(ref result, r, 2, ref priority) {
+      return "";
+    }
+    let keys_before = keys; let values_before = values;
+    push(ref keys_before, base + ".id"); push(ref values_before, id);
+    push(ref keys_before, base + ".title"); push(ref values_before, title);
+    push(ref keys_before, base + ".priority");
+    push(ref values_before, priority);
+    keys = keys_before; values = values_before;
+    r = r + 1;
+  }
+  push(ref keys, "page"); push(ref values, str(page));
+  let template =
+      "<ul>{{#each item}}<li>{{item.id}} — {{item.title}} " +
+      "({{item.priority}})</li>{{/each}}</ul><p>page {{page}}</p>";
+  let output = "";
+  if !web_template_render(template, keys, values, ref output) {
+    return "";
+  }
+  return output;
+}
+
+pub fn crud_handle_create(context: WebRequestContext,
+    ref handle: DbHandle, ref socket: file) -> WebResponse {
+  let body = context.request.body;
+  let id = 0;
+  if web_framework_json_field_positive_integer(body, "id", ref id) != 1 {
+    return web_framework_response(422, "Unprocessable Entity",
+        "application/json; charset=utf-8",
+        "{\"errors\":{\"id\":\"id must be a positive integer\"}}");
+  }
+  let title = "";
+  if web_framework_json_field_string(body, "title", ref title) != 1 {
+    return web_framework_response(422, "Unprocessable Entity",
+        "application/json; charset=utf-8",
+        "{\"errors\":{\"title\":\"title is required\"}}");
+  }
+  let priority = 0;
+  if web_framework_json_field_positive_integer(body, "priority",
+      ref priority) != 1 {
+    return web_framework_response(422, "Unprocessable Entity",
+        "application/json; charset=utf-8",
+        "{\"errors\":{\"priority\":\"priority must be a positive integer\"}}");
+  }
+  match crud_item_create(ref handle, ref socket, id, title, priority) {
+    Result.Ok(created) => {
+      return web_framework_response(201, "Created",
+          "application/json; charset=utf-8",
+          "{\"id\":" + str(id) + "}");
+    }
+    Result.Err(errors) => {
+      return web_framework_response(422, "Unprocessable Entity",
+          "application/json; charset=utf-8", errors);
+    }
+  }
+}
+
+pub fn crud_handle_list(context: WebRequestContext,
+    ref handle: DbHandle, ref socket: file) -> WebResponse {
+  let page = 1;
+  let raw_page = "";
+  let found = web_framework_request_query_parameter(context, "page",
+      ref raw_page);
+  if found == 1 {
+    let parsed = 0;
+    if !web_framework_parse_positive_integer(raw_page, ref parsed) {
+      return web_framework_response(400, "Bad Request",
+          "application/json; charset=utf-8",
+          "{\"errors\":{\"page\":\"page must be a positive integer\"}}");
+    }
+    page = parsed;
+  } else if found == -1 {
+    return web_framework_response(400, "Bad Request",
+        "application/json; charset=utf-8",
+        "{\"errors\":{\"page\":\"invalid query parameter\"}}");
+  }
+  let result = crud_item_list(ref handle, ref socket, page, 20);
+  if !db_result_ok(ref result) {
+    return web_framework_response(500, "Internal Server Error",
+        "text/plain; charset=utf-8", "list failed");
+  }
+  let body = crud_render_list(ref result, page);
+  if body == "" {
+    return web_framework_response(500, "Internal Server Error",
+        "text/plain; charset=utf-8", "render failed");
+  }
+  return web_framework_response(200, "OK", "text/html; charset=utf-8", body);
+}

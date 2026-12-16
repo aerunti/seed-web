@@ -1,0 +1,25 @@
+import "../src/http/src/http.sd";
+import "std.os";
+fn main() {
+  let address = buffer(4); address[0] = 127; address[3] = 1;
+  match net_listen(address, 18223) {
+    Result.Err(e) => { die("listen: " + e); }
+    Result.Ok(listener) => {
+      let wake_address = buffer(4); wake_address[0] = 127; wake_address[3] = 1;
+      match net_listen(wake_address, 0) {
+        Result.Err(e) => { die("wake: " + e); }
+        Result.Ok(wake) => {
+          let previous = buffer(8);
+          let signal_fd = http_signal_control_open(ref previous);
+          let pid = 0;
+          unsafe { pid = syscall(39, 0, 0, 0, 0, 0, 0); }
+          print("ready pid=" + str(pid) + " signal_fd=" + str(signal_fd));
+          match net_accept_wait_signal(listener, wake, signal_fd) {
+            Result.Ok(socket) => { print("accepted"); }
+            Result.Err(code) => { print("code=" + str(code)); }
+          }
+        }
+      }
+    }
+  }
+}

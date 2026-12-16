@@ -1,0 +1,67 @@
+import "../examples/notes/module.sd";
+
+fn check(ok: bool, message: string) {
+  if !ok { die("notes module test failed: " + message); }
+}
+
+fn json_request( method: string, target: string, body: string) -> HttpRequest {
+  let crlf = str(rune(13)) + "\n";
+  return HttpRequest { method: method, target: target, version: "HTTP/1.1",
+      headers: "Content-Type: application/json" + crlf +
+          "Host: localhost" + crlf, body: body };
+}
+
+fn main() {
+  let error = "";
+  let handle = db_open_sqlite(":memory:", ref error);
+  check(handle.backend == DB_BACKEND_SQLITE, "sqlite open: " + error);
+  let socket = db_dummy_socket();
+  match notes_migrate(ref handle, ref socket, "2026-12-16T00:00:00Z") {
+    Result.Ok(applied) => { check(applied, "migration applies"); }
+    Result.Err(message) => { die("migration failed: " + message); }
+  }
+  let registry = web_framework_module_registry();
+  check(notes_register(ref registry), "register module");
+  let order = List[string]();
+  match web_framework_registry_validate(registry, ref order) {
+    Result.Ok(valid) => { check(len(order) == 1, "registry validates"); }
+    Result.Err(message) => { die("registry invalid: " + message); }
+  }
+  let guest = List[string]();
+  let reader = List[string](); push(ref reader, "notes.read");
+  let editor = List[string]();
+  push(ref editor, "notes.read"); push(ref editor, "notes.create");
+  let list_request = HttpRequest { method: "GET", target: "/notes",
+      version: "HTTP/1.1", headers: "Host: localhost", body: "" };
+  let guest_context = web_framework_request_context(list_request, "req-guest");
+  check(web_framework_registry_request_resolve(ref guest_context, registry,
+      guest) == 403, "guest denied");
+  let reader_context = web_framework_request_context(list_request, "req-reader");
+  check(web_framework_registry_request_resolve(ref reader_context, registry,
+      reader) == 0, "reader resolves list");
+  let create_request = json_request("POST", "/notes",
+      "{\"id\":1,\"title\":\"<b>First</b>\"}");
+  let editor_context = web_framework_request_context(create_request, "req-edit");
+  check(web_framework_registry_request_resolve(ref editor_context, registry,
+      editor) == 0, "editor resolves create");
+  let bad_request = json_request("POST", "/notes",
+      "{\"id\":1,\"title\":\"\"}");
+  let bad_context = web_framework_request_context(bad_request, "req-bad");
+  let _bad_resolve = web_framework_registry_request_resolve(ref bad_context,
+      registry, editor);
+  let bad_response = notes_handle_create(bad_context, ref handle, ref socket);
+  check(bad_response.status == 422 &&
+      bad_response.body == "{\"errors\":{\"title\":\"title is required\"}}",
+      "empty title rejected");
+  let created = notes_handle_create(editor_context, ref handle, ref socket);
+  check(created.status == 201, "valid item created");
+  let list_context = web_framework_request_context(list_request, "req-list");
+  let _list_resolve = web_framework_registry_request_resolve(ref list_context,
+      registry, reader);
+  let listed = notes_handle_list(list_context, ref handle, ref socket);
+  check(listed.status == 200 &&
+      listed.body == "<ul><li>1 — &lt;b&gt;First&lt;/b&gt;</li></ul><p>page 1</p>",
+      "list renders escaped row");
+  check(db_close(ref handle, socket), "close sqlite");
+  print("ok");
+}
