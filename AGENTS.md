@@ -4,6 +4,10 @@ Leia este arquivo antes de trabalhar neste projeto.
 
 ## Estado e fontes de verdade
 
+- `seed_web.md` é a skill LLM deste projeto (imports/links, APIs públicas do
+  SeedWeb, padrão de CLI/HTTP e armadilhas do runtime Seed). Leia-a antes de
+  implementar ou alterar código e siga suas orientações; em sessões de devtime
+  ela é fornecida como `spec/seed_web.md`.
 - docs/PRD.md contém objetivos, público, requisitos e questões abertas.
 - docs/SPECS.md descreve os contratos técnicos aceitos.
 - docs/ROADMAP.md registra sequência e estado do trabalho.

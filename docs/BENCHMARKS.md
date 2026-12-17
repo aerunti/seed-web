@@ -26,11 +26,59 @@ done
 | Rust | 22/22 | PASS 12 ms | 242 / 240 ms | 173 ms | 290 | 54 |
 | Seed | 22/22 | PASS 234 ms | 25 / 2 ms | 165 ms | 481 | 67 |
 
-The wall-clock development-time comparison remains the 2026-12-05 record
-(C 5m54s, Go 5m43s, Rust 5m17s, Seed 10m05s) until fresh isolated executor
-sessions are run under `PROTOCOL.md`; the table above only refreshes the
-reproducible build/acceptance/perf/LOC measurements. Raw record:
-`../../seed-bench/devtime/results/RERUN-2026-12-16.md`.
+The reproducible rerun record is
+`../../seed-bench/devtime/results/RERUN-2026-12-16.md`. A fresh wall-clock
+rerun was executed on 2026-12-16 with four new isolated sessions (fresh
+subagent context per language, same frozen spec, random order rust, seed, c,
+go, external shell clock; host Void Linux 24 vCPU, 31 GiB RAM; DeepSeek V4.1
+Flash 1214; gcc 14.2.1, go 1.27.4, rustc 1.100.1, seedc `019b1757`,
+`seed-libs` `e9403482`): all four passed 22/22 and perf, with 1 build attempt
+and 0 compile errors.
+
+| Wall-clock rerun 2026-12-16 | Rust | C | Go | Seed |
+|---|---:|---:|---:|---:|
+| **wall time to delivery** | 1m33s (92.6 s) | **1m27s** (86.8 s) | 1m36s (95.9 s) | **2m24s** (144.3 s) |
+| cold / warm build | 226 / 205 ms | 128 / 123 ms | 3.73 s / 43 ms | 34 / 32 ms |
+| acceptance suite (22) | 264 ms | 273 ms | 302 ms | 258 ms |
+| 100k-line run | 9 ms | **7 ms** | 14 ms | 142 ms |
+| implementation LOC | 161 | 263 | 252 | 336 |
+| own tests / lines | 12 / 36 | 9 / 56 | 7 / 167 | 7 / 63 |
+| README lines | 44 | 47 | 60 | 50 |
+
+Seed took ~57% longer than the mean of the other three despite the fastest
+build; its SELFREPORT cites library/API friction (`Map` without `for (k,v)`,
+no native sort, stderr via `unsafe`/`syscall`), not compile errors. The
+2026-12-05 record (C 5m54s, Go 5m43s, Rust 5m17s, Seed 10m05s) remains a
+historical baseline, not directly comparable in absolute time because host,
+model build and harness differ. Full record and artifacts:
+`../../seed-bench/devtime/results/2026-12-16/COMPARISON.md` and
+`../../seed-bench/devtime/runs/2026-12-16/`. Caveats: n=1 per language; LLM
+time is not human time; "no network" was instruction (not OS-blocked); Rust's
+session included a harness-permission workaround from session setup (fixed
+before the other sessions).
+
+Update (same host/date): the guidance was revised to require `seed-web` in the
+Seed devtime implementation, and Seed was re-run alone in a fresh isolated
+session: 4m15s (255.5 s), 22/22, perf 88 ms, cold/warm build 244/240 ms, 315
+implementation LOC, 19 own tests (158 lines), README 54 lines; it imports
+`seed_web/web_framework/src/web_framework.sd` and calls
+`web_framework_parse_positive_integer` for `--top`. Against the same-host
+Rust/C/Go rows (1m27s–1m36s), Seed took ~2.8× their mean (~178% longer),
+versus 2m24s before the SeedWeb requirement; the earlier Seed row remains
+pre-guidance history. Record:
+`../../seed-bench/devtime/results/2026-12-16/SEED-SEEDWEB.md`; artifacts:
+`../../seed-bench/devtime/runs/2026-12-16-seedweb/`.
+
+Update 2: a fresh Seed session followed the SeedWeb skill
+`spec/seed_web.md` (`seed-apps/seed-web/seed_web.md`). It delivered 22/22 +
+perf in **1m35s (94.9 s)**, 62.8% faster than the 4m15s Seed+SeedWeb run and
+inside the same-host Rust/C/Go cluster (1m27s–1m36s; ~3.4% above their mean).
+Build cold/warm 241/236 ms, perf 144 ms, 217 implementation LOC, 12 own tests
+(78 lines), README 59 lines. It used `web_framework_parse_positive_integer`
+for `--top` and chose sorting (`sort_strings` + `sort_keys_by_count`). n=1 and
+a simultaneous implementation-strategy change; record:
+`../../seed-bench/devtime/results/2026-12-16/SEED-SEEDWEB-SKILL.md`;
+artifacts: `../../seed-bench/devtime/runs/2026-12-16-seedweb-skill/`.
 
 ## Framework load — direct loopback
 

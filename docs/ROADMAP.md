@@ -200,6 +200,22 @@ LDAP/SAML/generic OAuth adapters without a concrete customer requirement.
       executor sessions per language under `PROTOCOL.md`.
 - [ ] Run fresh isolated executor sessions for a new wall-clock development-time
       comparison (external protocol step; n=1 per language, same prompt).
+      Rerun executed 2026-12-16 with four fresh isolated sessions (all 22/22 +
+      perf; Rust 1m33s, C 1m27s, Go 1m36s, Seed 2m24s; record
+      `seed-bench/devtime/results/2026-12-16/COMPARISON.md`, artifacts
+      `seed-bench/devtime/runs/2026-12-16/`). After the SeedWeb-required
+      guidance revision, Seed was re-run alone in a fresh isolated session on
+      the same host: 4m15s (255,5 s), 22/22, perf 88 ms, cold/warm 244/240 ms,
+      using `web_framework_parse_positive_integer` from
+      `seed_web/web_framework/src/web_framework.sd`; record
+      `seed-bench/devtime/results/2026-12-16/SEED-SEEDWEB.md`, artifacts
+      `seed-bench/devtime/runs/2026-12-16-seedweb/`. With the SeedWeb skill
+      `seed_web.md` (`spec/seed_web.md`) required in the session, another fresh
+      Seed run delivered 22/22 + perf in 1m35s (94,9 s), 62,8% faster than
+      4m15s and within the same-host Rust/C/Go cluster (1m27s–1m36s): record
+      `seed-bench/devtime/results/2026-12-16/SEED-SEEDWEB-SKILL.md`, artifacts
+      `seed-bench/devtime/runs/2026-12-16-seedweb-skill/`. Benchmark-operator
+      acceptance (A8 in `docs/APPROVALS.md`) remains open.
 
 ### Phase 3 — Runtime and reverse-proxy compatibility
 
@@ -334,8 +350,8 @@ LDAP/SAML/generic OAuth adapters without a concrete customer requirement.
       registry (devtime reproducible rerun, direct load, proxy matrix, database
       contract/OIDC/backup matrix, PostgreSQL concurrency check, deploy
       validation) and `benchmarks.json` + raw `evidence/` are included in the
-      published bundle. Wall-clock devtime remains pending fresh isolated
-      sessions as noted below.
+      published bundle. Wall-clock devtime rerun (2026-12-16) is recorded
+      above; benchmark-operator acceptance remains pending.
 - [ ] Complete an external security audit and release gates before 0.2, 0.5,
       and 1.0 tags on clean trees with MIT license, changelog, and release
       notes.

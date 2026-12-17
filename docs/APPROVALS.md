@@ -27,6 +27,15 @@ release tags or publish releases while the approval/audit gates below are open.
 - Runtime/deploy local evidence: `build/load-latest.txt`,
   `build/deploy-validation-latest.txt`, `build/proxy-matrix-latest.txt`,
   `build/pg-concurrency-latest.txt`, and `build/pg-migrations-latest.txt`.
+- A8 evidence prepared (not yet signed off): 2026-12-16 wall-clock rerun with
+  four fresh isolated sessions per language, all 22/22 + perf, record
+  `seed-bench/devtime/results/2026-12-16/COMPARISON.md`, artifacts
+  `seed-bench/devtime/runs/2026-12-16/`; plus a Seed-only rerun under the
+  SeedWeb-required guidance (`seed-bench/devtime/results/2026-12-16/SEED-SEEDWEB.md`,
+  `runs/2026-12-16-seedweb/`); and a Seed-only rerun with the SeedWeb skill
+  `seed_web.md` (`seed-bench/devtime/results/2026-12-16/SEED-SEEDWEB-SKILL.md`,
+  `runs/2026-12-16-seedweb-skill/`); benchmark-operator acceptance remains
+  pending.
 
 ## Rules
 
