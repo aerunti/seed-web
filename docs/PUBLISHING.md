@@ -9,7 +9,7 @@
 ## Producing a bundle
 
 ```sh
-bash tools/publish-bundle.sh [VERSION] [OUT_DIR]
+seed tools/publish-bundle.sd [VERSION] [OUT_DIR]
 ```
 
 `VERSION` defaults to the version declared in `seed.toml` (currently `0.1.0`).

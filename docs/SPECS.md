@@ -8,7 +8,7 @@ SeedWeb is an application framework library built on Seed and `seed-libs`,
 outside the language core. Linux x86-64 is the initial target. SeedWeb is
 licensed under the MIT License (`LICENSE`); vendored `seed-libs` packages retain
 their upstream notices. The first runnable example composes SeedWeb route APIs
-with `seed-libs/http` and `seed-libs/net`; `tools/vendor.sh` materializes those
+with `seed-libs/http` and `seed-libs/net`; `tools/vendor.sd` materializes those
 packages for local builds and records their source revision.
 
 ## Implemented core
@@ -42,7 +42,7 @@ chunked head), `web_framework_stream_write` (64 KiB chunk cap, total limit,
 write timeout) and `web_framework_stream_end`; the reference auth server's
 authenticated `GET /demandas/export` streams chunked CSV in bounded database
 pages and column writes to keep task-arena memory bounded. Configurable
-header/body/read/write limits are exercised by `tools/http-hardening-check.sh`.
+header/body/read/write limits are exercised by `tools/http-hardening-check.sd`.
 
 The hello example reads HTTP requests using seed-libs/http, resolves a route,
 selects pt-BR or en using seed-libs/i18n, and writes an HTTP response. It
@@ -194,7 +194,7 @@ persistence contract with adapters for PostgreSQL, MySQL/MariaDB, and SQLite:
 
 Status: the neutral `seed-libs/persist` contract is implemented and its
 contract suite passes against SQLite, MySQL/MariaDB, and PostgreSQL live
-backends (`tools/db-integration.sh all`). Auth/session/OIDC adapters exist
+backends (`tools/db-integration.sd all`). Auth/session/OIDC adapters exist
 over both the neutral persist contract and the PostgreSQL-specific packages;
 the reference auth server uses PostgreSQL libpq. The generated CRUD scaffold
 exists; deployment remains single-node loopback behind a reverse proxy.
@@ -230,7 +230,7 @@ httpd**, and **Caddy**:
   direct listener is IPv4 loopback; `HTTP_LISTEN_IPV6=true` binds the direct
   IPv6 loopback listener on `::1` only, and `HTTP_LISTEN_IPV6=dual` binds both
   `127.0.0.1` and `::1` in one process via a dual-listener poll/accept helper.
-  `tools/ipv6-listener-check.sh` verifies IPv6-only binding with a trusted
+  `tools/ipv6-listener-check.sd` verifies IPv6-only binding with a trusted
   `::1` peer rule and dual mode serving signed-in login on both loopbacks.
 - The project generator emits deployment configuration for the supported
   proxies, with usher as the reference edge and nginx/Apache/Caddy as
@@ -240,12 +240,12 @@ httpd**, and **Caddy**:
 
 Status: reference configurations for all four proxies live under `proxy/`
 and the project generator emits matching `deploy/proxy/` files.
-`tools/proxy-smoke.sh` verifies the home page and guest RBAC denial, and
-`tools/proxy-suite.sh` runs health, login/CSRF, IPv6 client via `::1`, limits,
+`tools/proxy-smoke.sd` verifies the home page and guest RBAC denial, and
+`tools/proxy-suite.sd` runs health, login/CSRF, IPv6 client via `::1`, limits,
 reload-with-in-flight, TLS load, backend-down/recovery, and an edge->inner
-proxy chain through all four proxies; `tools/oidc-proxy-check.sh` runs the full
+proxy chain through all four proxies; `tools/oidc-proxy-check.sd` runs the full
 OIDC authorization-code login flow through the real auth server behind all four
-proxies; `tools/pg-jwks-concurrency-check.sh` verifies concurrent PostgreSQL
+proxies; `tools/pg-jwks-concurrency-check.sd` verifies concurrent PostgreSQL
 JWKS refresh claims with the rotating-key fixture. Dual-stack direct
 listening is available through `HTTP_LISTEN_IPV6=dual`.
 

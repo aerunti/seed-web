@@ -1,0 +1,858 @@
+#!/usr/bin/env seed
+// Local validation of two generated-project workflows (replaces
+// tools/upgrade-llm-check.sd):
+//   1. Install upgrade: release 1 -> data/backup -> forward migration in
+//      release 2 -> switch current symlink -> data/session/new route survive.
+//   2. LLM-assisted workflow: small documented change (module route, helper,
+//      migration), reviewed diff scope/secrets/binaries, build, tests, HTTP.
+
+import "std.os";
+import "support/test_support.sd";
+
+let G_SEED_LANG = "";
+let G_SEEDC = "";
+let G_PG = "seedweb-upgrade-pg";
+let G_PORT = 8081;
+let G_WORK = "";
+let G_SERVICE_HOME = "";
+let G_RESULT = "";
+let G_APP_PID = 0;
+let G_PGPASS = "";
+let G_PASSWORD = "upgrade-validation-pass";
+
+let OLD_DEMANDS_ROUTES = "     !web_framework_registry_route_add(ref registry, \"demand\",\n      \"GET\", \"/demandas/export\", \"demands.export\", \"demand.read\") ||\n     !web_framework_registry_route_add(ref registry, \"demand\",\n      \"POST\", \"/demandas\", \"demands.create\", \"demand.create\") {";
+let NEW_DEMANDS_ROUTES = "     !web_framework_registry_route_add(ref registry, \"demand\",\n      \"GET\", \"/demandas/export\", \"demands.export\", \"demand.read\") ||\n     !web_framework_registry_route_add(ref registry, \"demand\",\n      \"GET\", \"/demandas/summary\", \"demands.summary\", \"demand.read\") ||\n     !web_framework_registry_route_add(ref registry, \"demand\",\n      \"POST\", \"/demandas\", \"demands.create\", \"demand.create\") {";
+let OLD_DEMANDS_MIG = "  return web_modules_postgres_libpq_migration_register(ref module_names,\n      ref versions, ref migration_keys, ref statement_starts,\n      ref statement_counts, ref statements, \"demand\", 1,\n      \"demand-initial\", sql);\n}";
+let NEW_DEMANDS_MIG = "  if !web_modules_postgres_libpq_migration_register(ref module_names,\n      ref versions, ref migration_keys, ref statement_starts,\n      ref statement_counts, ref statements, \"demand\", 1,\n      \"demand-initial\", sql) {\n    return false;\n  }\n  let priority_sql = List[string]();\n  push(ref priority_sql, \"ALTER TABLE seedweb_demands ADD COLUMN priority INTEGER NOT NULL DEFAULT 0\");\n  return web_modules_postgres_libpq_migration_register(ref module_names,\n      ref versions, ref migration_keys, ref statement_starts,\n      ref statement_counts, ref statements, \"demand\", 2,\n      \"demand-priority\", priority_sql);\n}";
+let APPEND_DEMANDS = "\n/// Counts demands for the read-only summary route.\npub fn auth_demands_count(conn: int) -> Result[int, string] {\n  let params = List[DbValue]();\n  let result = pgf_run(conn, \"SELECT COUNT(*) FROM seedweb_demands\", params);\n  if !db_result_ok(ref result) || db_result_row_count(ref result) != 1 {\n    return Result.Err(\"demand count failed\");\n  }\n  return Result.Ok(db_as_int(db_result_value(ref result, 0, 0)));\n}\n";
+let OLD_SERVER_HANDLER = "      } else if handler == \"demands\" {";
+let NEW_SERVER_HANDLER = "      } else if handler == \"demands.summary\" {\n        match auth_demands_count(db) {\n          Result.Ok(count) => {\n            content_type = \"application/json; charset=utf-8\";\n            body = \"{\\\"count\\\":\" + str(count) + \"}\";\n          }\n          Result.Err(error) => {\n            status = 503; reason = \"Service Unavailable\";\n            body = \"{\\\"error\\\":\\\"unavailable\\\"}\";\n          }\n        }\n      } else if handler == \"demands\" {";
+
+fn cleanup() {
+  if G_APP_PID > 0 {
+    let ignored = proc_kill(G_APP_PID, 9);
+    let ignored_wait = proc_wait_timeout(G_APP_PID, 500);
+    G_APP_PID = 0;
+  }
+  ts_podman_rm(G_PG);
+  if len(G_WORK) > 0 {
+    let ignored_rm = ts_rm_rf(G_WORK);
+    G_WORK = "";
+  }
+}
+
+fn fail(msg: string) {
+  print("upgrade-llm: FAIL - " + msg);
+  cleanup();
+  exit(1);
+}
+
+fn mkdir_p(path: string) {
+  if len(path) == 0 || fs_is_dir(path) { return; }
+  if file_exists(path) { return; }
+  let parent = ts_parent(path);
+  if len(parent) > 0 && parent != path { mkdir_p(parent); }
+  let ignored = fs_mkdir(path);
+}
+
+fn contains_at(text: string, pos: int, lit: string) -> bool {
+  if pos < 0 || pos + len(lit) > len(text) { return false; }
+  let i = 0;
+  while i < len(lit) {
+    if byte_at(text, pos + i) != byte_at(lit, i) { return false; }
+    i = i + 1;
+  }
+  return true;
+}
+
+fn replace_all_str(text: string, from: string, to: string) -> string {
+  let out = Buf();
+  let i = 0;
+  while i < len(text) {
+    if contains_at(text, i, from) {
+      let j = 0;
+      while j < len(to) { append_u8(ref out, byte_at(to, j)); j = j + 1; }
+      i = i + len(from);
+    } else {
+      append_u8(ref out, byte_at(text, i));
+      i = i + 1;
+    }
+  }
+  return str(bytes(out));
+}
+
+fn replace_once(text: string, from: string, to: string, label: string) -> string {
+  let count = 0;
+  let i = 0;
+  while i < len(text) {
+    if contains_at(text, i, from) {
+      count = count + 1;
+      i = i + len(from);
+    } else {
+      i = i + 1;
+    }
+  }
+  if count != 1 { fail(label + ": expected one match, found " + str(count)); }
+  return replace_all_str(text, from, to);
+}
+
+fn split_lines(text: string, ref out: List[string]) {
+  let start = 0;
+  let i = 0;
+  while i < len(text) {
+    if byte_at(text, i) == 10 {
+      let end = i;
+      if end > start && byte_at(text, end - 1) == 13 { end = end - 1; }
+      push(ref out, text[start .. end]);
+      start = i + 1;
+    }
+    i = i + 1;
+  }
+  if start < len(text) {
+    let end = len(text);
+    if end > start && byte_at(text, end - 1) == 13 { end = end - 1; }
+    push(ref out, text[start .. end]);
+  }
+}
+
+fn cmp_bytes(a: string, b: string) -> int {
+  let n = len(a);
+  if len(b) < n { n = len(b); }
+  let i = 0;
+  while i < n && byte_at(a, i) == byte_at(b, i) { i = i + 1; }
+  if i == n {
+    if len(a) == len(b) { return 0; }
+    if len(a) < len(b) { return 0 - 1; }
+    return 1;
+  }
+  if byte_at(a, i) < byte_at(b, i) { return 0 - 1; }
+  return 1;
+}
+
+fn sort_strings(ref items: List[string]) {
+  let n = len(items);
+  let i = 0;
+  while i < n {
+    let j = i + 1;
+    while j < n {
+      if cmp_bytes(get(ref items, j), get(ref items, i)) < 0 {
+        let tmp = get(ref items, i);
+        set(ref items, i, get(ref items, j));
+        set(ref items, j, tmp);
+      }
+      j = j + 1;
+    }
+    i = i + 1;
+  }
+}
+
+fn env_argv(pairs: List[string], args: List[string]) -> List[string] {
+  let a = List[string]();
+  push(ref a, "/usr/bin/env");
+  let i = 0;
+  while i < len(pairs) { push(ref a, get(ref pairs, i)); i = i + 1; }
+  i = 0;
+  while i < len(args) { push(ref a, get(ref args, i)); i = i + 1; }
+  return a;
+}
+
+fn base_env() -> List[string] {
+  let e = List[string]();
+  push(ref e, "SEED_LANG=" + G_SEED_LANG);
+  push(ref e, "SEED_ROOT=" + G_SEED_LANG);
+  push(ref e, "SEEDC=" + G_SEEDC);
+  push(ref e, "LC_ALL=C");
+  return e;
+}
+
+fn run_plain(args: List[string], cwd: string, ref out: string, ref err: string,
+    ref status: int) {
+  let o = proc_options_new();
+  o.cwd = cwd;
+  let r = proc_capture(args, ref o);
+  out = r.stdout;
+  err = r.stderr;
+  status = r.status;
+}
+
+fn run_env(args: List[string], cwd: string, pairs: List[string],
+    ref out: string, ref err: string, ref status: int) {
+  run_plain(env_argv(pairs, args), cwd, ref out, ref err, ref status);
+}
+
+fn run_logged(args: List[string], cwd: string, pairs: List[string],
+    log_path: string, ref out_status: int) {
+  let o = proc_spawn_options_new();
+  o.cwd = cwd;
+  o.stdout = log_path;
+  o.stderr = log_path;
+  let i = 0;
+  while i < len(pairs) { push(ref o.env, get(ref pairs, i)); i = i + 1; }
+  let pid = 0;
+  match proc_spawn(env_argv(pairs, args), ref o) {
+    Result.Ok(p) => { pid = p; }
+    Result.Err(error) => { out_status = 127; return; }
+  }
+  out_status = proc_wait_timeout(pid, 180000);
+}
+
+fn run_ok(args: List[string], cwd: string, pairs: List[string], label: string) {
+  let out = "";
+  let err = "";
+  let status = 0;
+  if len(pairs) == 0 {
+    run_plain(args, cwd, ref out, ref err, ref status);
+  } else {
+    run_env(args, cwd, pairs, ref out, ref err, ref status);
+  }
+  if status != 0 { fail(label + " failed: " + out + err); }
+}
+
+fn run_ok_plain(args: List[string], cwd: string, label: string) {
+  let empty = List[string]();
+  run_ok(args, cwd, empty, label);
+}
+
+fn tail_lines(text: string, max_lines: int) -> string {
+  let count = 0;
+  let i = len(text) - 1;
+  while i >= 0 && count <= max_lines {
+    if byte_at(text, i) == 10 { count = count + 1; }
+    i = i - 1;
+  }
+  if i < 0 { return text; }
+  return text[i + 1 .. len(text)];
+}
+
+fn curl_status(args: List[string]) -> int {
+  return ts_run_status(args);
+}
+
+fn wait_http(url: string, attempts: int) -> bool {
+  let i = 0;
+  while i < attempts {
+    let a = List[string]();
+    push(ref a, "curl"); push(ref a, "-s"); push(ref a, "-o");
+    push(ref a, "/dev/null"); push(ref a, "--max-time"); push(ref a, "2");
+    push(ref a, url);
+    if curl_status(a) == 0 { return true; }
+    sleep_ms(250);
+    i = i + 1;
+  }
+  return false;
+}
+
+fn http_code(url: string) -> string {
+  let a = List[string]();
+  push(ref a, "curl"); push(ref a, "-s"); push(ref a, "-o");
+  push(ref a, "/dev/null"); push(ref a, "-w"); push(ref a, "%{http_code}");
+  push(ref a, "--max-time"); push(ref a, "10"); push(ref a, url);
+  let o = ""; let e = ""; let s = 0;
+  ts_run_args(a, ref o, ref e, ref s);
+  return text_trim(o);
+}
+
+fn curl_body(args: List[string], ref out_body: string) {
+  let o = ""; let e = ""; let s = 0;
+  ts_run_args(args, ref o, ref e, ref s);
+  out_body = o;
+  if s != 0 { fail("curl failed: " + e); }
+}
+
+fn extract_csrf_single_quote(html: string, ref out: string) {
+  let marker = "name=csrf value='";
+  let at = text_find(html, marker);
+  if at < 0 { fail("login page has no CSRF token"); }
+  let start = at + len(marker);
+  let end = start;
+  while end < len(html) && byte_at(html, end) != 39 { end = end + 1; }
+  if end <= start { fail("login page has no CSRF token"); }
+  out = html[start .. end];
+}
+
+fn extract_csrf_unquoted(html: string, ref out: string) {
+  let marker = "name=csrf value=";
+  let at = text_find(html, marker);
+  if at < 0 { fail("home page has no CSRF token"); }
+  let start = at + len(marker);
+  let end = start;
+  while end < len(html) && byte_at(html, end) != 32 && byte_at(html, end) != 62 {
+    end = end + 1;
+  }
+  if end <= start { fail("home page has no CSRF token"); }
+  out = html[start .. end];
+}
+
+fn strip_all_ws(text: string) -> string {
+  let b = Buf();
+  let i = 0;
+  while i < len(text) {
+    let c = byte_at(text, i);
+    if c != 32 && c != 9 && c != 10 && c != 13 { append_u8(ref b, c); }
+    i = i + 1;
+  }
+  return str(bytes(b));
+}
+
+fn pg_scalar(sql: string) -> string {
+  let a = List[string]();
+  push(ref a, "podman"); push(ref a, "exec"); push(ref a, G_PG);
+  push(ref a, "psql"); push(ref a, "-U"); push(ref a, "seed");
+  push(ref a, "-d"); push(ref a, "seed"); push(ref a, "-tAc"); push(ref a, sql);
+  let o = ""; let e = ""; let s = 0;
+  run_plain(a, "", ref o, ref e, ref s);
+  return strip_all_ws(o);
+}
+
+fn login_admin(jar: string) {
+  let base = "http://127.0.0.1:" + str(G_PORT);
+  let login_html = G_WORK + "/login.html";
+  let a = List[string]();
+  push(ref a, "curl"); push(ref a, "-s"); push(ref a, "--max-time");
+  push(ref a, "10"); push(ref a, "-c"); push(ref a, jar);
+  push(ref a, "-o"); push(ref a, login_html);
+  push(ref a, "-w"); push(ref a, "%{http_code}");
+  push(ref a, base + "/login");
+  let o = ""; let e = ""; let s = 0;
+  ts_run_args(a, ref o, ref e, ref s);
+  let code = text_trim(o);
+  if code != "200" { fail("GET /login returned " + code); }
+  let csrf = "";
+  extract_csrf_single_quote(ts_read_or(login_html, ""), ref csrf);
+  let p = List[string]();
+  push(ref p, "curl"); push(ref p, "-s"); push(ref p, "--max-time");
+  push(ref p, "10"); push(ref p, "-b"); push(ref p, jar);
+  push(ref p, "-c"); push(ref p, jar); push(ref p, "-o");
+  push(ref p, "/dev/null"); push(ref p, "-w"); push(ref p, "%{http_code}");
+  push(ref p, "-X"); push(ref p, "POST");
+  push(ref p, "-H"); push(ref p, "Content-Type: application/x-www-form-urlencoded");
+  push(ref p, "--data-urlencode"); push(ref p, "csrf=" + csrf);
+  push(ref p, "--data-urlencode"); push(ref p, "email=admin@example.test");
+  push(ref p, "--data-urlencode"); push(ref p, "password=" + G_PASSWORD);
+  push(ref p, base + "/login");
+  o = ""; e = ""; s = 0;
+  ts_run_args(p, ref o, ref e, ref s);
+  code = text_trim(o);
+  if code != "303" { fail("login returned " + code); }
+}
+
+fn create_demand(jar: string, title: string) {
+  let base = "http://127.0.0.1:" + str(G_PORT);
+  let home_html = G_WORK + "/home.html";
+  let a = List[string]();
+  push(ref a, "curl"); push(ref a, "-s"); push(ref a, "--max-time");
+  push(ref a, "10"); push(ref a, "-b"); push(ref a, jar);
+  push(ref a, "-o"); push(ref a, home_html);
+  push(ref a, "-w"); push(ref a, "%{http_code}");
+  push(ref a, base + "/");
+  let o = ""; let e = ""; let s = 0;
+  ts_run_args(a, ref o, ref e, ref s);
+  let code = text_trim(o);
+  if code != "200" { fail("GET / returned " + code); }
+  let csrf = "";
+  extract_csrf_unquoted(ts_read_or(home_html, ""), ref csrf);
+  let p = List[string]();
+  push(ref p, "curl"); push(ref p, "-s"); push(ref p, "--max-time");
+  push(ref p, "10"); push(ref p, "-b"); push(ref p, jar);
+  push(ref p, "-c"); push(ref p, jar); push(ref p, "-o");
+  push(ref p, "/dev/null"); push(ref p, "-w"); push(ref p, "%{http_code}");
+  push(ref p, "-X"); push(ref p, "POST");
+  push(ref p, "-H"); push(ref p, "Content-Type: application/x-www-form-urlencoded");
+  push(ref p, "--data-urlencode"); push(ref p, "csrf=" + csrf);
+  push(ref p, "--data-urlencode"); push(ref p, "title=" + title);
+  push(ref p, "--data-urlencode"); push(ref p, "description=workflow validation");
+  push(ref p, base + "/demandas");
+  o = ""; e = ""; s = 0;
+  ts_run_args(p, ref o, ref e, ref s);
+  code = text_trim(o);
+  if code != "303" { fail("POST /demandas returned " + code); }
+}
+
+fn start_app(log_path: string) {
+  let current = G_WORK + "/current";
+  let bin = G_WORK + "/auth-server-run";
+  let compile_args = List[string]();
+  push(ref compile_args, G_SEEDC);
+  push(ref compile_args, "tools/auth-server.sd");
+  push(ref compile_args, bin);
+  let co = ""; let ce = ""; let cs = 0;
+  run_plain(compile_args, current, ref co, ref ce, ref cs);
+  if cs != 0 { fail("auth-server wrapper build failed: " + co + ce); }
+  let ch = List[string]();
+  push(ref ch, "chmod"); push(ref ch, "+x"); push(ref ch, bin);
+  run_ok_plain(ch, "", "chmod auth-server");
+  let attempt = 0;
+  while attempt < 75 {
+    let o = proc_spawn_options_new();
+    o.cwd = current;
+    o.stdout = log_path;
+    o.stderr = log_path;
+    push(ref o.env, "PGPASSFILE=" + G_PGPASS);
+    let a = List[string]();
+    push(ref a, bin);
+    let pid = 0;
+    match proc_spawn(a, ref o) {
+      Result.Ok(p) => { pid = p; }
+      Result.Err(error) => { fail("auth server spawn: " + error); }
+    }
+    G_APP_PID = pid;
+    sleep_ms(400);
+    let state = proc_try_wait(G_APP_PID);
+    if state != 0 - 2 {
+      G_APP_PID = 0;
+      sleep_ms(1000);
+      attempt = attempt + 1;
+      continue;
+    }
+    let live = false;
+    let i = 0;
+    while i < 20 {
+      if wait_http("http://127.0.0.1:" + str(G_PORT) + "/health/live", 1) {
+        live = true;
+        i = 20;
+      } else {
+        sleep_ms(250);
+        i = i + 1;
+      }
+    }
+    if live { return; }
+    let ignored_kill = proc_kill(G_APP_PID, 9);
+    let ignored_wait = proc_wait_timeout(G_APP_PID, 1000);
+    G_APP_PID = 0;
+    sleep_ms(500);
+    attempt = attempt + 1;
+  }
+  print(tail_lines(ts_read_or(log_path, ""), 15));
+  fail("auth server did not become live");
+}
+
+fn stop_app(log_path: string) {
+  if G_APP_PID <= 0 { fail("server was not running"); }
+  let ignored = proc_kill(G_APP_PID, 15);
+  let rc = proc_wait_timeout(G_APP_PID, 20000);
+  G_APP_PID = 0;
+  if rc == 0 - 2 || rc == 124 {
+    fail("auth server did not stop after SIGTERM");
+  }
+  if rc != 0 { fail("auth server exited with " + str(rc) + " after SIGTERM"); }
+  if !text_contains(ts_read_or(log_path, ""), "stopped cleanly") {
+    print(tail_lines(ts_read_or(log_path, ""), 10));
+    fail("auth server did not report a clean stop");
+  }
+}
+
+fn parse_changed_files(diff_text: string) -> string {
+  let lines = List[string]();
+  split_lines(diff_text, ref lines);
+  let files = List[string]();
+  let i = 0;
+  while i < len(lines) {
+    let line = get(ref lines, i);
+    if len(line) >= 6 && line[0 .. 6] == "Files " {
+      let at = text_find(line, "/release-1/");
+      if at >= 0 {
+        let rest = line[at + 11 .. len(line)];
+        let sep = text_find(rest, " and ");
+        if sep >= 0 { push(ref files, rest[0 .. sep]); }
+      }
+    }
+    i = i + 1;
+  }
+  sort_strings(ref files);
+  let joined = "";
+  i = 0;
+  while i < len(files) {
+    if i > 0 { joined = joined + ","; }
+    joined = joined + get(ref files, i);
+    i = i + 1;
+  }
+  return joined;
+}
+
+fn diff_has_secret(diff_text: string) -> bool {
+  if text_contains(diff_text, "BEGIN PRIVATE KEY") { return true; }
+  if text_contains(diff_text, "BEGIN RSA PRIVATE KEY") { return true; }
+  if text_contains(diff_text, "BEGIN EC PRIVATE KEY") { return true; }
+  if text_contains(diff_text, "BEGIN OPENSSH PRIVATE KEY") { return true; }
+  if text_contains(diff_text, "password=") { return true; }
+  if text_contains(diff_text, "client_secret=") { return true; }
+  return false;
+}
+
+fn diff_has_binary(diff_text: string) -> bool {
+  let lines = List[string]();
+  split_lines(diff_text, ref lines);
+  let i = 0;
+  while i < len(lines) {
+    let line = get(ref lines, i);
+    if len(line) >= 12 && line[0 .. 12] == "Binary files" { return true; }
+    i = i + 1;
+  }
+  return false;
+}
+
+fn main() {
+  let ws = ts_detect_ws();
+  let here = ts_detect_project(ws, "seed-web");
+  if len(ws) == 0 || len(here) == 0 { die("run from the Seed workspace"); }
+  G_SEED_LANG = ts_slash(env("SEED_LANG"));
+  if len(G_SEED_LANG) == 0 { G_SEED_LANG = ws + "/seed-lang"; }
+  G_SEEDC = ts_slash(env("SEEDC"));
+  if len(G_SEEDC) == 0 { G_SEEDC = G_SEED_LANG + "/.build/seedc"; }
+  let port_env = env("SEEDWEB_UPGRADE_PORT");
+  if len(port_env) > 0 { G_PORT = int(port_env); }
+  let image = ts_pg_image();
+  if ts_port_in_use(5432) {
+    fail("loopback port 5432 is in use; stop the owning service first");
+  }
+  if ts_port_in_use(G_PORT) {
+    fail("loopback port " + str(G_PORT) + " is in use; stop the owning service first");
+  }
+  mkdir_p(here + "/build");
+  G_RESULT = here + "/build/upgrade-llm-latest.txt";
+  match fs_temp_dir("seedweb-upgrade-") {
+    Result.Ok(path) => { G_WORK = ts_slash(path); }
+    Result.Err(error) => { fail("cannot create work dir: " + error); }
+  }
+  G_SERVICE_HOME = G_WORK + "/service-home";
+  G_PGPASS = G_SERVICE_HOME + "/.pgpass";
+
+  print("upgrade-llm: starting disposable PostgreSQL");
+  let start_err = "";
+  if !ts_podman_start_pg(G_PG, image, 5432, ref start_err) { fail(start_err); }
+  if !ts_wait_pg(G_PG, "seed", "seed", 90) {
+    fail("PostgreSQL container did not become ready");
+  }
+
+  let rel1 = G_WORK + "/release-1";
+  let rel2 = G_WORK + "/release-2";
+  let current = G_WORK + "/current";
+  let base_env = base_env();
+  print("upgrade-llm: generating release 1");
+  let np_args = List[string]();
+  push(ref np_args, here + "/tools/new-project.sd");
+  push(ref np_args, rel1);
+  push(ref np_args, "upgrade_demo");
+  let np_status = 0;
+  let np_log = G_WORK + "/new-project.log";
+  run_logged(np_args, here, base_env, np_log, ref np_status);
+  if np_status != 0 {
+    print(tail_lines(ts_read_or(np_log, ""), 20));
+    fail("new-project.sd failed");
+  }
+  let ident = rel1 + "/config/identity.env";
+  let ident_text = read_file(ident);
+  ident_text = replace_all_str(ident_text, "HTTP_PORT=8081", "HTTP_PORT=" + str(G_PORT));
+  ident_text = replace_all_str(ident_text, "PG_DATABASE=seedweb", "PG_DATABASE=seed");
+  ident_text = replace_all_str(ident_text, "PG_USER=seedweb_app", "PG_USER=seed");
+  write_file(ident, ident_text);
+  mkdir_p(G_SERVICE_HOME);
+  let ch = List[string]();
+  push(ref ch, "chmod"); push(ref ch, "700"); push(ref ch, G_SERVICE_HOME);
+  run_ok_plain(ch, "", "chmod service-home");
+  write_file(G_PGPASS, "127.0.0.1:5432:seed:seed:seed\n");
+  ch = List[string]();
+  push(ref ch, "chmod"); push(ref ch, "600"); push(ref ch, G_PGPASS);
+  run_ok_plain(ch, "", "chmod pgpass");
+  let pg_env = base_env();
+  push(ref pg_env, "PGPASSFILE=" + G_PGPASS);
+  let ln1 = List[string]();
+  push(ref ln1, "ln"); push(ref ln1, "-sfn"); push(ref ln1, rel1);
+  push(ref ln1, current);
+  run_ok_plain(ln1, "", "current symlink release 1");
+
+  print("upgrade-llm: building, migrating, bootstrapping release 1");
+  let b1_args = List[string]();
+  push(ref b1_args, rel1 + "/tools/build.sd");
+  let b1_status = 0;
+  let b1_log = G_WORK + "/build1.log";
+  run_logged(b1_args, rel1, base_env, b1_log, ref b1_status);
+  if b1_status != 0 {
+    print(tail_lines(ts_read_or(b1_log, ""), 20));
+    fail("release 1 build failed");
+  }
+  let m1_args = List[string]();
+  push(ref m1_args, rel1 + "/tools/migrate.sd");
+  let m1_status = 0;
+  let m1_log = G_WORK + "/migrate1.log";
+  run_logged(m1_args, rel1, pg_env, m1_log, ref m1_status);
+  if m1_status != 0 {
+    print(tail_lines(ts_read_or(m1_log, ""), 20));
+    fail("release 1 migrate failed");
+  }
+  if !text_contains(ts_read_or(m1_log, ""), "SeedWeb migrations applied") {
+    fail("release 1 migrate did not apply migrations");
+  }
+  let pass_path = G_WORK + "/password.txt";
+  write_file(pass_path, G_PASSWORD);
+  let boot_args = List[string]();
+  push(ref boot_args, rel1 + "/tools/auth-bootstrap.sd");
+  push(ref boot_args, "admin@example.test");
+  push(ref boot_args, "Admin");
+  let bo = proc_spawn_options_new();
+  bo.cwd = rel1;
+  bo.stdin = pass_path;
+  let boot_log = G_WORK + "/bootstrap.log";
+  bo.stdout = boot_log;
+  bo.stderr = boot_log;
+  let bi = 0;
+  while bi < len(pg_env) { push(ref bo.env, get(ref pg_env, bi)); bi = bi + 1; }
+  let boot_pid = 0;
+  match proc_spawn(env_argv(pg_env, boot_args), ref bo) {
+    Result.Ok(p) => { boot_pid = p; }
+    Result.Err(error) => { fail("release 1 bootstrap spawn: " + error); }
+  }
+  let boot_rc = proc_wait_timeout(boot_pid, 60000);
+  if boot_rc != 0 {
+    print(tail_lines(ts_read_or(boot_log, ""), 20));
+    fail("release 1 bootstrap failed");
+  }
+
+  print("upgrade-llm: creating pre-upgrade data on release 1");
+  let server1_log = G_WORK + "/server-1.log";
+  let jar = G_WORK + "/jar.txt";
+  start_app(server1_log);
+  login_admin(jar);
+  create_demand(jar, "Demanda pre-upgrade");
+  let base = "http://127.0.0.1:" + str(G_PORT);
+  let dem1 = List[string]();
+  push(ref dem1, "curl"); push(ref dem1, "-s"); push(ref dem1, "--max-time");
+  push(ref dem1, "10"); push(ref dem1, "-b"); push(ref dem1, jar);
+  push(ref dem1, base + "/demandas");
+  let dem1_body = "";
+  curl_body(dem1, ref dem1_body);
+  write_file(G_WORK + "/demands1.html", dem1_body);
+  if !text_contains(dem1_body, "Demanda pre-upgrade") {
+    fail("release 1 demand not visible");
+  }
+  stop_app(server1_log);
+
+  let v1_sha = pg_scalar("select checksum from seed_migrations where module_key='demand' and version=1");
+  if len(v1_sha) != 64 { fail("release 1 migration checksum missing"); }
+  if pg_scalar("select count(*) from seedweb_users") != "1" {
+    fail("unexpected pre-upgrade user count");
+  }
+  if pg_scalar("select count(*) from seedweb_demands") != "1" {
+    fail("unexpected pre-upgrade demand count");
+  }
+
+  print("upgrade-llm: backing up and preparing release 2 candidate");
+  let dump = List[string]();
+  push(ref dump, "podman"); push(ref dump, "exec"); push(ref dump, G_PG);
+  push(ref dump, "pg_dump"); push(ref dump, "-U"); push(ref dump, "seed");
+  push(ref dump, "-d"); push(ref dump, "seed"); push(ref dump, "-Fc");
+  push(ref dump, "-f"); push(ref dump, "/tmp/upgrade-before.dump");
+  run_ok_plain(dump, "", "pg_dump");
+  let wc = List[string]();
+  push(ref wc, "podman"); push(ref wc, "exec"); push(ref wc, G_PG);
+  push(ref wc, "sh"); push(ref wc, "-c"); push(ref wc, "wc -c < /tmp/upgrade-before.dump");
+  let wco = ""; let wce = ""; let wcs = 0;
+  run_plain(wc, "", ref wco, ref wce, ref wcs);
+  let backup_bytes_text = strip_all_ws(wco);
+  if len(backup_bytes_text) == 0 || int(backup_bytes_text) <= 0 {
+    fail("backup is empty");
+  }
+  let cp_args = List[string]();
+  push(ref cp_args, "cp"); push(ref cp_args, "-a"); push(ref cp_args, rel1);
+  push(ref cp_args, rel2);
+  run_ok_plain(cp_args, "", "copy release 1");
+  let ignored_rm = ts_rm_rf(rel2 + "/build");
+
+  print("upgrade-llm: applying LLM-assisted workflow change to release 2");
+  if !file_exists(rel2 + "/docs/CODEMAP.md") ||
+     !file_exists(rel2 + "/docs/LLM_WORKFLOW.md") {
+    fail("workflow docs missing in generated project");
+  }
+  let demands_path = rel2 + "/src/modules/demands.sd";
+  let dtext = read_file(demands_path);
+  dtext = replace_once(dtext, OLD_DEMANDS_ROUTES, NEW_DEMANDS_ROUTES, "demand route patch");
+  dtext = replace_once(dtext, OLD_DEMANDS_MIG, NEW_DEMANDS_MIG, "demand migration patch");
+  dtext = dtext + APPEND_DEMANDS;
+  write_file(demands_path, dtext);
+  let server_path = rel2 + "/src/server.sd";
+  let stext = read_file(server_path);
+  stext = replace_once(stext, OLD_SERVER_HANDLER, NEW_SERVER_HANDLER, "summary handler patch");
+  write_file(server_path, stext);
+
+  let dq = List[string]();
+  push(ref dq, "diff"); push(ref dq, "-rq"); push(ref dq, "--exclude=build");
+  push(ref dq, "--exclude=config"); push(ref dq, "--exclude=.seed");
+  push(ref dq, rel1); push(ref dq, rel2);
+  let dqo = ""; let dqe = ""; let dqs = 0;
+  run_env(dq, "", base_env, ref dqo, ref dqe, ref dqs);
+  let changed_files = parse_changed_files(dqo);
+  if changed_files != "src/modules/demands.sd,src/server.sd" {
+    fail("unexpected review diff scope: " + changed_files);
+  }
+  let du = List[string]();
+  push(ref du, "diff"); push(ref du, "-ru"); push(ref du, "--exclude=build");
+  push(ref du, "--exclude=config"); push(ref du, "--exclude=.seed");
+  push(ref du, rel1); push(ref du, rel2);
+  let duo = ""; let due = ""; let dus = 0;
+  run_env(du, "", base_env, ref duo, ref due, ref dus);
+  let diff_text = duo + due;
+  if diff_has_secret(diff_text) { fail("secrets found in reviewed diff"); }
+  if diff_has_binary(diff_text) { fail("binary file found in reviewed diff"); }
+  write_file(G_WORK + "/diff.txt", diff_text);
+
+  print("upgrade-llm: compiling and testing release 2 per LLM_WORKFLOW.md");
+  let b2_args = List[string]();
+  push(ref b2_args, rel2 + "/tools/build.sd");
+  let b2_status = 0;
+  let b2_log = G_WORK + "/build2.log";
+  run_logged(b2_args, rel2, base_env, b2_log, ref b2_status);
+  if b2_status != 0 {
+    print(tail_lines(ts_read_or(b2_log, ""), 25));
+    fail("release 2 build failed");
+  }
+  let test_log = "";
+  let tc = List[string]();
+  push(ref tc, G_SEEDC); push(ref tc, "--check"); push(ref tc, "tests/seed_web_test.sd");
+  let to = ""; let te = ""; let ts = 0;
+  run_plain(tc, rel2, ref to, ref te, ref ts);
+  test_log = test_log + to + te;
+  if ts != 0 {
+    print(tail_lines(test_log, 25));
+    fail("seed_web_test check failed");
+  }
+  let tb = List[string]();
+  push(ref tb, G_SEEDC); push(ref tb, "tests/seed_web_test.sd");
+  push(ref tb, "build/seed-web-test");
+  to = ""; te = ""; ts = 0;
+  run_plain(tb, rel2, ref to, ref te, ref ts);
+  test_log = test_log + to + te;
+  if ts != 0 {
+    print(tail_lines(test_log, 25));
+    fail("seed_web_test compile failed");
+  }
+  let chmod_t = List[string]();
+  push(ref chmod_t, "chmod"); push(ref chmod_t, "+x");
+  push(ref chmod_t, rel2 + "/build/seed-web-test");
+  run_ok_plain(chmod_t, "", "chmod seed-web-test");
+  let tr = List[string]();
+  push(ref tr, rel2 + "/build/seed-web-test");
+  to = ""; te = ""; ts = 0;
+  run_plain(tr, rel2, ref to, ref te, ref ts);
+  test_log = test_log + to + te;
+  if ts != 0 || !text_contains(test_log, "seed-web routing and authorization tests passed") {
+    print(tail_lines(test_log, 25));
+    fail("seed_web_test check/compile/run failed");
+  }
+  write_file(G_WORK + "/tests.log", test_log);
+
+  print("upgrade-llm: running release 2 migrate.sd (forward migration)");
+  let m2_args = List[string]();
+  push(ref m2_args, rel2 + "/tools/migrate.sd");
+  let m2_status = 0;
+  let m2_log = G_WORK + "/migrate2.log";
+  run_logged(m2_args, rel2, pg_env, m2_log, ref m2_status);
+  if m2_status != 0 {
+    print(tail_lines(ts_read_or(m2_log, ""), 20));
+    fail("release 2 migrate failed");
+  }
+  if !text_contains(ts_read_or(m2_log, ""), "SeedWeb migrations applied") {
+    print(tail_lines(ts_read_or(m2_log, ""), 10));
+    fail("release 2 migrate did not apply version 2");
+  }
+  let v1_after = pg_scalar("select checksum from seed_migrations where module_key='demand' and version=1");
+  let v2_key = pg_scalar("select migration_key from seed_migrations where module_key='demand' and version=2");
+  let v2_len = pg_scalar("select length(checksum) from seed_migrations where module_key='demand' and version=2");
+  if v1_after != v1_sha { fail("version 1 checksum changed during upgrade"); }
+  if v2_key != "demand-priority" || v2_len != "64" {
+    fail("version 2 ledger row missing or unchecksummed");
+  }
+  if pg_scalar("select count(*) from information_schema.columns where table_name='seedweb_demands' and column_name='priority'") != "1" {
+    fail("priority column not added");
+  }
+  if pg_scalar("select priority from seedweb_demands where title='Demanda pre-upgrade'") != "0" {
+    fail("pre-upgrade demand lost or missing default priority");
+  }
+  if pg_scalar("select count(*) from seedweb_users") != "1" ||
+     pg_scalar("select count(*) from seedweb_demands") != "1" {
+    fail("data counts changed during upgrade");
+  }
+
+  print("upgrade-llm: switching current symlink to release 2 and restarting");
+  let ln2 = List[string]();
+  push(ref ln2, "ln"); push(ref ln2, "-sfn"); push(ref ln2, rel2);
+  push(ref ln2, current);
+  run_ok_plain(ln2, "", "switch current symlink");
+  let rl = List[string]();
+  push(ref rl, "readlink"); push(ref rl, current);
+  let rlo = ""; let rle = ""; let rls = 0;
+  run_plain(rl, "", ref rlo, ref rle, ref rls);
+  if text_trim(rlo) != rel2 { fail("current symlink did not switch"); }
+  let server2_log = G_WORK + "/server-2.log";
+  start_app(server2_log);
+  let live = http_code(base + "/health/live");
+  let ready = http_code(base + "/health/ready");
+  if live != "200" || ready != "200" {
+    fail("release 2 health live=" + live + " ready=" + ready);
+  }
+  let d2 = List[string]();
+  push(ref d2, "curl"); push(ref d2, "-s");
+  push(ref d2, "-o"); push(ref d2, G_WORK + "/demands2.html");
+  push(ref d2, "-w"); push(ref d2, "%{http_code}"); push(ref d2, "--max-time");
+  push(ref d2, "10"); push(ref d2, "-b"); push(ref d2, jar);
+  push(ref d2, base + "/demandas");
+  let d2o = ""; let d2e = ""; let d2s = 0;
+  ts_run_args(d2, ref d2o, ref d2e, ref d2s);
+  let demands2 = text_trim(d2o);
+  if demands2 != "200" { fail("old session failed after upgrade (" + demands2 + ")"); }
+  if !text_contains(ts_read_or(G_WORK + "/demands2.html", ""), "Demanda pre-upgrade") {
+    fail("pre-upgrade demand not listed after upgrade");
+  }
+  let guest_summary = http_code(base + "/demandas/summary");
+  if guest_summary != "401" { fail("guest summary returned " + guest_summary); }
+  let s1 = List[string]();
+  push(ref s1, "curl"); push(ref s1, "-s"); push(ref s1, "--max-time");
+  push(ref s1, "10"); push(ref s1, "-b"); push(ref s1, jar);
+  push(ref s1, base + "/demandas/summary");
+  let summary1 = "";
+  curl_body(s1, ref summary1);
+  if text_trim(summary1) != "{\"count\":1}" {
+    fail("summary after upgrade: " + summary1);
+  }
+  create_demand(jar, "Demanda pos-upgrade");
+  let s2 = List[string]();
+  push(ref s2, "curl"); push(ref s2, "-s"); push(ref s2, "--max-time");
+  push(ref s2, "10"); push(ref s2, "-b"); push(ref s2, jar);
+  push(ref s2, base + "/demandas/summary");
+  let summary2 = "";
+  curl_body(s2, ref summary2);
+  if text_trim(summary2) != "{\"count\":2}" {
+    fail("summary after new write: " + summary2);
+  }
+  let d3 = List[string]();
+  push(ref d3, "curl"); push(ref d3, "-s"); push(ref d3, "--max-time");
+  push(ref d3, "10"); push(ref d3, "-b"); push(ref d3, jar);
+  push(ref d3, base + "/demandas");
+  let demands3 = "";
+  curl_body(d3, ref demands3);
+  write_file(G_WORK + "/demands3.html", demands3);
+  if !text_contains(demands3, "Demanda pre-upgrade") ||
+     !text_contains(demands3, "Demanda pos-upgrade") {
+    fail("new release demand listing incomplete");
+  }
+  stop_app(server2_log);
+
+  let record = "upgrade-llm " + ts_now_iso() + "\n" +
+    "install_upgrade=ok release1_data_users:1_demands:1 release2_forward_migration=demand-priority\n" +
+    "backup=pg_dump_bytes=" + backup_bytes_text + " before_upgrade=1\n" +
+    "migrate=v1_checksum_preserved=1 v2_checksum_len=" + v2_len + "\n" +
+    "data_preserved=users:1 demands:1 old_session_cookie=200 pre_upgrade_demand_listed=1\n" +
+    "switch=current_symlink_release2 health=live:" + live + "/ready:" + ready + "\n" +
+    "new_route=summary_guest:" + guest_summary + " summary_before:" + text_trim(summary1) +
+    " summary_after_write:" + text_trim(summary2) + "\n" +
+    "shutdown=clean\n" +
+    "llm_workflow=ok docs=CODEMAP.md+LLM_WORKFLOW.md\n" +
+    "change_scope=" + changed_files + " diff_reviewed=yes secrets=no binaries=no vendored_edits=no\n" +
+    "build=tools/build.sd_ok tests=seed_web_test_check_compile_run_ok\n" +
+    "integration=old_route_200 new_route_200 new_write_303 auth_required=401\n" +
+    "acceptance=human_review_required\n" +
+    "result=ok\n";
+  write_file(G_RESULT, record);
+  print(text_trim(record));
+  cleanup();
+  print("upgrade-llm: ok (recorded in " + G_RESULT + ")");
+}

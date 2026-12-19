@@ -1,3 +1,4 @@
+import "../../crt/src/crt.sd";
 import "std.os";
 // Optional HTTPS client for Linux x86-64. Import this module only in programs
 // that opt into the OpenSSL 3 runtime dependency.
@@ -34,10 +35,9 @@ extern fn SSL_read(ssl: int, data: ptr u8, length: int) -> int
 extern fn SSL_shutdown(ssl: int) -> int from "libssl.so.3";
 extern fn SSL_free(ssl: int) from "libssl.so.3";
 extern fn SSL_CTX_free(ctx: int) from "libssl.so.3";
-extern fn fcntl(fd: int, command: int, argument: int) -> int from "libc.so.6";
-extern fn poll(fds: ptr u8, count: int, timeout_ms: int) -> int
-  from "libc.so.6";
-extern fn signal(signal_number: int, handler: int) -> int from "libc.so.6";
+
+
+
 
 const HTTP_TLS_VERIFY_PEER = 1;
 const HTTP_TLS_CTRL_SET_MIN_PROTO_VERSION = 123;

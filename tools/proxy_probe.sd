@@ -1,0 +1,155 @@
+#!/usr/bin/env seed
+// Pure-Seed TLS probes for proxy-suite (replaces proxy_probe.sd).
+// Commands: wait PORT SECONDS | load PORT REQUESTS THREADS | inflight PORT RELOAD...
+
+import "std.os";
+import "../../../seed-libs/process/src/process.sd";
+import "../../../seed-libs/text/src/text.sd";
+
+let G_PORT = 0;
+
+fn run_capture(args: List[string], ref out: string, ref status: int) {
+  let o = proc_options_new();
+  let r = proc_capture(args, ref o);
+  out = r.stdout + r.stderr;
+  status = r.status;
+}
+
+fn curl_args(path: string) -> List[string] {
+  let a = List[string]();
+  push(ref a, "curl"); push(ref a, "-sk");
+  push(ref a, "--resolve"); push(ref a, "localhost:" + str(G_PORT) + ":127.0.0.1");
+  push(ref a, "--max-time"); push(ref a, "10");
+  push(ref a, "-o"); push(ref a, "/dev/null");
+  push(ref a, "-w"); push(ref a, "%{http_code}");
+  push(ref a, "https://localhost:" + str(G_PORT) + path);
+  return a;
+}
+
+fn wait_mode(seconds: int) -> int {
+  let deadline = clock_monotonic_ms() + seconds * 1000;
+  while clock_monotonic_ms() < deadline {
+    let a = curl_args("/login");
+    let out = "";
+    let status = 0;
+    run_capture(a, ref out, ref status);
+    if status == 0 && text_trim(out) == "200" { return 0; }
+    sleep_ms(250);
+  }
+  return 1;
+}
+
+fn pct(sorted: List[int], p: int) -> int {
+  let n = len(sorted);
+  if n == 0 { return 0; }
+  let idx = ((n - 1) * p + 50) / 100;
+  return get(ref sorted, idx);
+}
+
+fn load_mode(requests: int, threads: int) -> int {
+  let lat = List[int]();
+  let ok = 0; let bad = 0; let err = 0;
+  let i = 0;
+  while i < requests {
+    let started = clock_monotonic_ms();
+    let a = curl_args("/login");
+    let out = "";
+    let status = 0;
+    run_capture(a, ref out, ref status);
+    let elapsed = clock_monotonic_ms() - started;
+    if status != 0 { err = err + 1; }
+    else {
+      let code = text_trim(out);
+      if code == "200" || code == "201" || code == "302" || code == "303" || code == "304" { ok = ok + 1; }
+      else { bad = bad + 1; }
+      push(ref lat, elapsed);
+    }
+    i = i + 1;
+  }
+  if len(lat) == 0 {
+    print("load: no samples");
+    return 1;
+  }
+  let n = len(lat);
+  let j = 0;
+  while j < n {
+    let k = j + 1;
+    while k < n {
+      if get(ref lat, k) < get(ref lat, j) {
+        let tmp = get(ref lat, j);
+        set(ref lat, j, get(ref lat, k));
+        set(ref lat, k, tmp);
+      }
+      k = k + 1;
+    }
+    j = j + 1;
+  }
+  print("samples=" + str(n) + " ok=" + str(ok) + " bad=" + str(bad) +
+    " err=" + str(err) + " p50=" + str(pct(lat, 50)) + "ms p95=" +
+    str(pct(lat, 95)) + "ms p99=" + str(pct(lat, 99)) + "ms");
+  return 0;
+}
+
+fn inflight_mode(reload_cmd: string) -> int {
+  let cmd = "( printf 'GET /login HTTP/1.1\\r\\nHost: localhost\\r\\n'; sleep 0.2; " +
+    reload_cmd + "; sleep 0.5; printf '\\r\\n'; sleep 0.5 ) | " +
+    "openssl s_client -quiet -connect 127.0.0.1:" + str(G_PORT) +
+    " -servername localhost 2>/dev/null";
+  let a = List[string]();
+  push(ref a, "/bin/sh"); push(ref a, "-c"); push(ref a, cmd);
+  let out = "";
+  let status = 0;
+  run_capture(a, ref out, ref status);
+  let lines = List[string]();
+  let start = 0;
+  let i = 0;
+  while i <= len(out) {
+    if i == len(out) || byte_at(out, i) == 10 {
+      let line = out[start .. i];
+      if len(line) > 0 && byte_at(line, len(line) - 1) == 13 {
+        line = line[0 .. len(line) - 1];
+      }
+      if len(line) > 0 && (text_starts_with(line, "HTTP/1.1 200") ||
+                          text_starts_with(line, "HTTP/1.0 200")) {
+        print(line);
+        return 0;
+      }
+      start = i + 1;
+    }
+    i = i + 1;
+  }
+  print("in-flight request after reload got no 200 response");
+  return 1;
+}
+
+fn main() {
+  let a = args();
+  if len(a) < 2 { die("usage: proxy_probe.sd wait|load|inflight PORT ..."); }
+  let command = get(ref a, 0);
+  G_PORT = int(get(ref a, 1));
+  if command == "wait" {
+    let seconds = 10;
+    if len(a) > 2 { seconds = int(get(ref a, 2)); }
+    exit(wait_mode(seconds));
+  }
+  if command == "load" {
+    let requests = 200;
+    let threads = 4;
+    if len(a) > 2 { requests = int(get(ref a, 2)); }
+    if len(a) > 3 { threads = int(get(ref a, 3)); }
+    let ignored = threads;
+    exit(load_mode(requests, threads));
+  }
+  if command == "inflight" {
+    if len(a) < 3 { exit(2); }
+    let cmd = "";
+    let i = 2;
+    while i < len(a) {
+      if i > 2 { cmd = cmd + " "; }
+      cmd = cmd + get(ref a, i);
+      i = i + 1;
+    }
+    exit(inflight_mode(cmd));
+  }
+  die("unknown command: " + command);
+}

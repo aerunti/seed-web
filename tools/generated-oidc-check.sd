@@ -1,0 +1,755 @@
+#!/usr/bin/env seed
+// Generated-starter OIDC end-to-end check (replaces generated-oidc-check.sd):
+// new-project.sd -> PostgreSQL -> local OIDC fixture -> generated auth-server
+// behind the generated deploy/proxy/nginx.conf config. Verifies linked SSO,
+// state replay refusal, and unlinked-identity denial.
+
+import "std.os";
+import "support/test_support.sd";
+
+let G_HERE = "";
+let G_WS = "";
+let G_SEED_LANG = "";
+let G_SEEDC = "";
+let G_PG = "seedweb-genoidc-pg";
+let G_NGINX = "seedweb-genoidc-nginx";
+let G_FIXTURE_PORT = 18470;
+let G_APP_PORT = 18420;
+let G_PROXY_PORT = 8443;
+let G_WORK = "";
+let G_PROJECT = "";
+let G_RESULT = "";
+let G_FIXTURE_PID = 0;
+let G_APP_PID = 0;
+let G_PASSWORD = "gen-oidc-pass";
+let G_PGPASS = "";
+
+fn cleanup() {
+  if G_APP_PID > 0 {
+    let ignored = proc_kill(G_APP_PID, 9);
+    let ignored_wait = proc_wait_timeout(G_APP_PID, 500);
+    G_APP_PID = 0;
+  }
+  if G_FIXTURE_PID > 0 {
+    let ignored_k = proc_kill(G_FIXTURE_PID, 15);
+    let ignored_w = proc_wait_timeout(G_FIXTURE_PID, 1000);
+    G_FIXTURE_PID = 0;
+  }
+  ts_podman_rm(G_PG);
+  ts_podman_rm(G_NGINX);
+  if len(G_WORK) > 0 {
+    let ignored_rm = ts_rm_rf(G_WORK);
+    G_WORK = "";
+  }
+}
+
+fn fail(msg: string) {
+  print("generated-oidc: FAIL - " + msg);
+  cleanup();
+  exit(1);
+}
+
+fn mkdir_p(path: string) {
+  if len(path) == 0 || fs_is_dir(path) { return; }
+  if file_exists(path) { return; }
+  let parent = ts_parent(path);
+  if len(parent) > 0 && parent != path { mkdir_p(parent); }
+  let ignored = fs_mkdir(path);
+}
+
+fn contains_at(text: string, pos: int, lit: string) -> bool {
+  if pos < 0 || pos + len(lit) > len(text) { return false; }
+  let i = 0;
+  while i < len(lit) {
+    if byte_at(text, pos + i) != byte_at(lit, i) { return false; }
+    i = i + 1;
+  }
+  return true;
+}
+
+fn replace_all_str(text: string, from: string, to: string) -> string {
+  let out = Buf();
+  let i = 0;
+  while i < len(text) {
+    if contains_at(text, i, from) {
+      let j = 0;
+      while j < len(to) { append_u8(ref out, byte_at(to, j)); j = j + 1; }
+      i = i + len(from);
+    } else {
+      append_u8(ref out, byte_at(text, i));
+      i = i + 1;
+    }
+  }
+  return str(bytes(out));
+}
+
+fn split_lines(text: string, ref out: List[string]) {
+  let start = 0;
+  let i = 0;
+  while i < len(text) {
+    if byte_at(text, i) == 10 {
+      let end = i;
+      if end > start && byte_at(text, end - 1) == 13 { end = end - 1; }
+      push(ref out, text[start .. end]);
+      start = i + 1;
+    }
+    i = i + 1;
+  }
+  if start < len(text) {
+    let end = len(text);
+    if end > start && byte_at(text, end - 1) == 13 { end = end - 1; }
+    push(ref out, text[start .. end]);
+  }
+}
+
+fn starts_with(text: string, prefix: string) -> bool {
+  return contains_at(text, 0, prefix);
+}
+
+fn to_lower(text: string) -> string {
+  let b = Buf();
+  let i = 0;
+  while i < len(text) {
+    let c = byte_at(text, i);
+    if c >= 65 && c <= 90 { c = c + 32; }
+    append_u8(ref b, c);
+    i = i + 1;
+  }
+  return str(bytes(b));
+}
+
+fn line_replace(text: string, key: string, value: string) -> string {
+  let lines = List[string]();
+  split_lines(text, ref lines);
+  let out = "";
+  let found = false;
+  let prefix = key + "=";
+  let i = 0;
+  while i < len(lines) {
+    let line = get(ref lines, i);
+    if starts_with(line, prefix) {
+      out = out + key + "=" + value + "\n";
+      found = true;
+    } else {
+      out = out + line + "\n";
+    }
+    i = i + 1;
+  }
+  if !found { out = out + key + "=" + value + "\n"; }
+  return out;
+}
+
+fn line_exists(text: string, expected: string) -> bool {
+  let lines = List[string]();
+  split_lines(text, ref lines);
+  let i = 0;
+  while i < len(lines) {
+    if get(ref lines, i) == expected { return true; }
+    i = i + 1;
+  }
+  return false;
+}
+
+fn env_argv(pairs: List[string], args: List[string]) -> List[string] {
+  let a = List[string]();
+  push(ref a, "/usr/bin/env");
+  let i = 0;
+  while i < len(pairs) { push(ref a, get(ref pairs, i)); i = i + 1; }
+  i = 0;
+  while i < len(args) { push(ref a, get(ref args, i)); i = i + 1; }
+  return a;
+}
+
+fn run_plain(args: List[string], cwd: string, ref out: string, ref err: string,
+    ref status: int) {
+  let o = proc_options_new();
+  o.cwd = cwd;
+  let r = proc_capture(args, ref o);
+  out = r.stdout;
+  err = r.stderr;
+  status = r.status;
+}
+
+fn run_env(args: List[string], cwd: string, pairs: List[string],
+    ref out: string, ref err: string, ref status: int) {
+  run_plain(env_argv(pairs, args), cwd, ref out, ref err, ref status);
+}
+
+fn run_ok_plain(args: List[string], cwd: string, label: string) {
+  let out = "";
+  let err = "";
+  let status = 0;
+  run_plain(args, cwd, ref out, ref err, ref status);
+  if status != 0 { fail(label + " failed: " + out + err); }
+}
+
+fn run_ok_env(args: List[string], cwd: string, pairs: List[string], label: string) {
+  let out = "";
+  let err = "";
+  let status = 0;
+  run_env(args, cwd, pairs, ref out, ref err, ref status);
+  if status != 0 { fail(label + " failed: " + out + err); }
+}
+
+fn base_env() -> List[string] {
+  let e = List[string]();
+  push(ref e, "SEED_LANG=" + G_SEED_LANG);
+  push(ref e, "SEED_ROOT=" + G_SEED_LANG);
+  push(ref e, "SEEDC=" + G_SEEDC);
+  push(ref e, "LC_ALL=C");
+  return e;
+}
+
+fn pg_env() -> List[string] {
+  let e = base_env();
+  push(ref e, "PGPASSFILE=" + G_PGPASS);
+  return e;
+}
+
+fn tail_lines(text: string, max_lines: int) -> string {
+  let count = 0;
+  let i = len(text) - 1;
+  while i >= 0 && count <= max_lines {
+    if byte_at(text, i) == 10 { count = count + 1; }
+    i = i - 1;
+  }
+  if i < 0 { return text; }
+  return text[i + 1 .. len(text)];
+}
+
+fn run_logged(args: List[string], cwd: string, pairs: List[string],
+    log_path: string, ref out_status: int) {
+  let o = proc_spawn_options_new();
+  o.cwd = cwd;
+  o.stdout = log_path;
+  o.stderr = log_path;
+  let i = 0;
+  while i < len(pairs) { push(ref o.env, get(ref pairs, i)); i = i + 1; }
+  let pid = 0;
+  match proc_spawn(env_argv(pairs, args), ref o) {
+    Result.Ok(p) => { pid = p; }
+    Result.Err(error) => { out_status = 127; return; }
+  }
+  out_status = proc_wait_timeout(pid, 180000);
+}
+
+fn pcurl(extra: List[string], ref out: string, ref err: string,
+    ref status: int) {
+  let a = List[string]();
+  push(ref a, "curl"); push(ref a, "-sk");
+  push(ref a, "--resolve");
+  push(ref a, "localhost:" + str(G_PROXY_PORT) + ":127.0.0.1");
+  push(ref a, "--max-time"); push(ref a, "15");
+  let i = 0;
+  while i < len(extra) { push(ref a, get(ref extra, i)); i = i + 1; }
+  run_plain(a, "", ref out, ref err, ref status);
+}
+
+fn pcurl_code(extra: List[string]) -> string {
+  let a = List[string]();
+  let i = 0;
+  while i < len(extra) { push(ref a, get(ref extra, i)); i = i + 1; }
+  push(ref a, "-o"); push(ref a, "/dev/null");
+  push(ref a, "-w"); push(ref a, "%{http_code}");
+  let out = ""; let err = ""; let status = 0;
+  pcurl(a, ref out, ref err, ref status);
+  return text_trim(out);
+}
+
+fn http_code(url: string) -> string {
+  let a = List[string]();
+  push(ref a, "curl"); push(ref a, "-s"); push(ref a, "-o");
+  push(ref a, "/dev/null"); push(ref a, "-w"); push(ref a, "%{http_code}");
+  push(ref a, "--max-time"); push(ref a, "10"); push(ref a, url);
+  let out = ""; let err = ""; let status = 0;
+  run_plain(a, "", ref out, ref err, ref status);
+  return text_trim(out);
+}
+
+fn fixture_curl(extra: List[string], ref out: string, ref err: string,
+    ref status: int) {
+  let a = List[string]();
+  push(ref a, "curl"); push(ref a, "-sk");
+  push(ref a, "--resolve");
+  push(ref a, "localhost:" + str(G_FIXTURE_PORT) + ":127.0.0.1");
+  push(ref a, "--max-time"); push(ref a, "10");
+  let i = 0;
+  while i < len(extra) { push(ref a, get(ref extra, i)); i = i + 1; }
+  run_plain(a, "", ref out, ref err, ref status);
+}
+
+fn fixture_get_code(url: string, extra: List[string]) -> string {
+  let a = List[string]();
+  let i = 0;
+  while i < len(extra) { push(ref a, get(ref extra, i)); i = i + 1; }
+  push(ref a, "-o"); push(ref a, "/dev/null");
+  push(ref a, "-w"); push(ref a, "%{http_code}");
+  push(ref a, url);
+  let out = ""; let err = ""; let status = 0;
+  fixture_curl(a, ref out, ref err, ref status);
+  return text_trim(out);
+}
+
+fn wait_http(url: string, attempts: int) -> bool {
+  let i = 0;
+  while i < attempts {
+    let a = List[string]();
+    push(ref a, "curl"); push(ref a, "-s"); push(ref a, "-o");
+    push(ref a, "/dev/null"); push(ref a, "--max-time"); push(ref a, "2");
+    push(ref a, url);
+    if ts_run_status(a) == 0 { return true; }
+    sleep_ms(250);
+    i = i + 1;
+  }
+  return false;
+}
+
+fn header_location(path: string) -> string {
+  let lines = List[string]();
+  split_lines(ts_read_or(path, ""), ref lines);
+  let i = 0;
+  while i < len(lines) {
+    let lower = to_lower(get(ref lines, i));
+    if starts_with(lower, "location:") {
+      let line = get(ref lines, i);
+      let colon = text_find(line, ":");
+      if colon < 0 { return ""; }
+      return text_trim(line[colon + 1 .. len(line)]);
+    }
+    i = i + 1;
+  }
+  return "";
+}
+
+fn headers_has_session_cookie(path: string) -> bool {
+  let lines = List[string]();
+  split_lines(ts_read_or(path, ""), ref lines);
+  let i = 0;
+  while i < len(lines) {
+    let lower = to_lower(get(ref lines, i));
+    if starts_with(lower, "set-cookie:") &&
+       text_contains(lower, "seedweb_session=") {
+      return true;
+    }
+    i = i + 1;
+  }
+  return false;
+}
+
+fn headers_has_secure_session_cookie(path: string) -> bool {
+  let lines = List[string]();
+  split_lines(ts_read_or(path, ""), ref lines);
+  let i = 0;
+  while i < len(lines) {
+    let lower = to_lower(get(ref lines, i));
+    if starts_with(lower, "set-cookie:") &&
+       text_contains(lower, "seedweb_session=") &&
+       text_contains(lower, "secure") {
+      return true;
+    }
+    i = i + 1;
+  }
+  return false;
+}
+
+fn main() {
+  G_WS = ts_detect_ws();
+  G_HERE = ts_detect_project(G_WS, "seed-web");
+  if len(G_WS) == 0 || len(G_HERE) == 0 { die("run from the Seed workspace"); }
+  G_SEED_LANG = ts_slash(env("SEED_LANG"));
+  if len(G_SEED_LANG) == 0 { G_SEED_LANG = G_WS + "/seed-lang"; }
+  G_SEEDC = ts_slash(env("SEEDC"));
+  if len(G_SEEDC) == 0 { G_SEEDC = G_SEED_LANG + "/.build/seedc"; }
+  let image = ts_pg_image();
+  if ts_port_in_use(5432) {
+    fail("loopback port 5432 is in use; stop the owning service first");
+  }
+  if ts_port_in_use(G_FIXTURE_PORT) {
+    fail("loopback port " + str(G_FIXTURE_PORT) + " is in use; stop the owning service first");
+  }
+  if ts_port_in_use(G_PROXY_PORT) {
+    fail("loopback port " + str(G_PROXY_PORT) + " is in use; stop the owning service first");
+  }
+  if ts_port_in_use(G_APP_PORT) {
+    fail("loopback port " + str(G_APP_PORT) + " is in use; stop the owning service first");
+  }
+  mkdir_p(G_HERE + "/build");
+  G_RESULT = G_HERE + "/build/generated-oidc-latest.txt";
+  match fs_temp_dir("seedweb-genoidc-") {
+    Result.Ok(path) => { G_WORK = ts_slash(path); }
+    Result.Err(error) => { fail("cannot create work dir: " + error); }
+  }
+  G_PROJECT = G_WORK + "/project";
+  G_PGPASS = G_WORK + "/pgpass";
+
+  print("generated-oidc: starting fixture and PostgreSQL");
+  let fb_args = List[string]();
+  push(ref fb_args, G_SEEDC); push(ref fb_args, G_HERE + "/tools/oidc_fixture.sd");
+  push(ref fb_args, G_WORK + "/oidc-fixture");
+  let fbo = ""; let fbe = ""; let fbs = 0;
+  run_plain(fb_args, "", ref fbo, ref fbe, ref fbs);
+  if fbs != 0 { fail("fixture build failed: " + fbo + fbe); }
+  let fch = List[string]();
+  push(ref fch, "chmod"); push(ref fch, "+x"); push(ref fch, G_WORK + "/oidc-fixture");
+  let fco = ""; let fce = ""; let fcs = 0;
+  run_plain(fch, "", ref fco, ref fce, ref fcs);
+  if fcs != 0 { fail("chmod fixture failed: " + fco + fce); }
+  let fixture_dir = G_WORK + "/fixture";
+  let fixture_log = G_WORK + "/fixture.log";
+  let fa = List[string]();
+  push(ref fa, G_WORK + "/oidc-fixture");
+  push(ref fa, fixture_dir);
+  push(ref fa, str(G_FIXTURE_PORT));
+  push(ref fa, "web-app");
+  push(ref fa, "sub-linked");
+  let fo = proc_spawn_options_new();
+  fo.stdout = fixture_log;
+  fo.stderr = fixture_log;
+  match proc_spawn(fa, ref fo) {
+    Result.Ok(pid) => { G_FIXTURE_PID = pid; }
+    Result.Err(error) => { fail("OIDC fixture spawn: " + error); }
+  }
+  let ready = false;
+  let i = 0;
+  let none = List[string]();
+  while i < 60 {
+    if file_exists(fixture_dir + "/ca.pem") {
+      let code = fixture_get_code(
+        "https://localhost:" + str(G_FIXTURE_PORT) + "/.well-known/openid-configuration",
+        none);
+      if code == "200" { ready = true; i = 60; }
+    }
+    if !ready { sleep_ms(250); }
+    i = i + 1;
+  }
+  if !ready {
+    print(ts_read_or(fixture_log, ""));
+    fail("OIDC fixture did not become ready");
+  }
+  ts_podman_rm(G_NGINX);
+  let start_err = "";
+  if !ts_podman_start_pg(G_PG, image, 5432, ref start_err) { fail(start_err); }
+  if !ts_wait_pg(G_PG, "seed", "seed", 90) {
+    fail("PostgreSQL container did not become ready");
+  }
+  write_file(G_PGPASS, "127.0.0.1:5432:seed:seed:seed\n");
+  let ch = List[string]();
+  push(ref ch, "chmod"); push(ref ch, "600"); push(ref ch, G_PGPASS);
+  run_ok_plain(ch, "", "chmod pgpass");
+
+  print("generated-oidc: generating clean project");
+  let np_args = List[string]();
+  push(ref np_args, G_HERE + "/tools/new-project.sd");
+  push(ref np_args, G_PROJECT);
+  push(ref np_args, "gen_oidc");
+  let np_log = G_WORK + "/new-project.log";
+  let np_status = 0;
+  let benv = base_env();
+  run_logged(np_args, G_HERE, benv, np_log, ref np_status);
+  if np_status != 0 {
+    print(tail_lines(ts_read_or(np_log, ""), 20));
+    fail("new-project.sd failed");
+  }
+  if stat(G_PROJECT + "/tools/auth-server.sd") != 0 {
+    fail("generated tools/auth-server.sd missing");
+  }
+  if stat(G_PROJECT + "/build/gen_oidc") != 0 {
+    fail("generated binary missing");
+  }
+  if !file_exists(G_PROJECT + "/deploy/proxy/nginx.conf") {
+    fail("generated deploy/proxy/nginx.conf missing");
+  }
+
+  let env_path = G_PROJECT + "/config/identity.env";
+  let ident = read_file(env_path);
+  ident = line_replace(ident, "HTTP_PORT", str(G_APP_PORT));
+  ident = line_replace(ident, "PG_DATABASE", "seed");
+  ident = line_replace(ident, "PG_USER", "seed");
+  ident = line_replace(ident, "COOKIE_SECURE", "true");
+  ident = line_replace(ident, "TRUSTED_PROXIES", "127.0.0.1");
+  ident = line_replace(ident, "TRUSTED_PROXY_IPV4", "");
+  ident = line_replace(ident, "OIDC_CONFIG_FILE", "config/oidc.env");
+  write_file(env_path, ident);
+  let oidc_text = "metadata_url=https://localhost:" + str(G_FIXTURE_PORT) +
+    "/.well-known/openid-configuration\n" +
+    "issuer=https://localhost:" + str(G_FIXTURE_PORT) + "\n" +
+    "identity_mode=issuer_subject\n" +
+    "client_id=web-app\n" +
+    "client_secret=web-secret\n" +
+    "redirect_uri=https://localhost:" + str(G_PROXY_PORT) +
+    "/auth/oidc/callback\n" +
+    "scopes=openid profile email\n";
+  write_file(G_PROJECT + "/config/oidc.env", oidc_text);
+  ident = read_file(env_path);
+  if !line_exists(ident, "HTTP_PORT=" + str(G_APP_PORT)) ||
+     !line_exists(ident, "TRUSTED_PROXIES=127.0.0.1") ||
+     !line_exists(ident, "OIDC_CONFIG_FILE=config/oidc.env") {
+    fail("generated identity.env override failed");
+  }
+
+  let penv = pg_env();
+  print("generated-oidc: migrating, bootstrapping, linking identity");
+  let m_args = List[string]();
+  push(ref m_args, G_PROJECT + "/tools/migrate.sd");
+  let m_log = G_WORK + "/migrate.log";
+  let m_status = 0;
+  run_logged(m_args, G_PROJECT, penv, m_log, ref m_status);
+  if m_status != 0 {
+    print(tail_lines(ts_read_or(m_log, ""), 15));
+    fail("generated migrate failed");
+  }
+  let pass_path = G_WORK + "/password.txt";
+  write_file(pass_path, G_PASSWORD);
+  let b_args = List[string]();
+  push(ref b_args, G_PROJECT + "/tools/auth-bootstrap.sd");
+  push(ref b_args, "admin@example.test");
+  push(ref b_args, "Admin");
+  let b_log = G_WORK + "/bootstrap.log";
+  let bo = proc_spawn_options_new();
+  bo.cwd = G_PROJECT;
+  bo.stdin = pass_path;
+  bo.stdout = b_log;
+  bo.stderr = b_log;
+  i = 0;
+  while i < len(penv) { push(ref bo.env, get(ref penv, i)); i = i + 1; }
+  let bp = 0;
+  match proc_spawn(env_argv(penv, b_args), ref bo) {
+    Result.Ok(p) => { bp = p; }
+    Result.Err(error) => { fail("generated bootstrap spawn: " + error); }
+  }
+  let brc = proc_wait_timeout(bp, 60000);
+  if brc != 0 {
+    print(tail_lines(ts_read_or(b_log, ""), 15));
+    fail("generated bootstrap failed");
+  }
+  let l_args = List[string]();
+  push(ref l_args, G_PROJECT + "/tools/auth-link-identity.sd");
+  push(ref l_args, "admin@example.test");
+  push(ref l_args, "issuer_subject");
+  push(ref l_args, "https://localhost:" + str(G_FIXTURE_PORT));
+  push(ref l_args, "sub-linked");
+  let l_log = G_WORK + "/link.log";
+  let l_status = 0;
+  run_logged(l_args, G_PROJECT, penv, l_log, ref l_status);
+  if l_status != 0 {
+    print(tail_lines(ts_read_or(l_log, ""), 15));
+    fail("generated identity link failed");
+  }
+
+  print("generated-oidc: starting generated auth-server wrapper and proxy");
+  let server_bin = G_WORK + "/auth-server-run";
+  let sc_args = List[string]();
+  push(ref sc_args, G_SEEDC);
+  push(ref sc_args, "tools/auth-server.sd");
+  push(ref sc_args, server_bin);
+  let sco = ""; let sce = ""; let scs = 0;
+  run_plain(sc_args, G_PROJECT, ref sco, ref sce, ref scs);
+  if scs != 0 { fail("generated auth-server wrapper build failed: " + sco + sce); }
+  let chs = List[string]();
+  push(ref chs, "chmod"); push(ref chs, "+x"); push(ref chs, server_bin);
+  run_ok_plain(chs, "", "chmod auth-server");
+  let server_log = G_WORK + "/server.log";
+  let so = proc_spawn_options_new();
+  so.cwd = G_PROJECT;
+  so.stdout = server_log;
+  so.stderr = server_log;
+  push(ref so.env, "SSL_CERT_FILE=" + fixture_dir + "/ca.pem");
+  push(ref so.env, "PGPASSFILE=" + G_PGPASS);
+  let sa = List[string]();
+  push(ref sa, server_bin);
+  match proc_spawn(sa, ref so) {
+    Result.Ok(pid) => { G_APP_PID = pid; }
+    Result.Err(error) => { fail("generated auth server spawn: " + error); }
+  }
+  if !wait_http("http://127.0.0.1:" + str(G_APP_PORT) + "/health/live", 80) {
+    print(tail_lines(ts_read_or(server_log, ""), 20));
+    fail("generated auth server did not become live");
+  }
+  mkdir_p(G_WORK + "/tls");
+  let ssl = List[string]();
+  push(ref ssl, "openssl"); push(ref ssl, "req"); push(ref ssl, "-x509");
+  push(ref ssl, "-newkey"); push(ref ssl, "ec"); push(ref ssl, "-pkeyopt");
+  push(ref ssl, "ec_paramgen_curve:P-256"); push(ref ssl, "-nodes");
+  push(ref ssl, "-keyout"); push(ref ssl, G_WORK + "/tls/key.pem");
+  push(ref ssl, "-out"); push(ref ssl, G_WORK + "/tls/cert.pem");
+  push(ref ssl, "-days"); push(ref ssl, "2");
+  push(ref ssl, "-subj"); push(ref ssl, "/CN=localhost");
+  push(ref ssl, "-addext"); push(ref ssl, "subjectAltName=DNS:localhost,IP:127.0.0.1");
+  run_ok_plain(ssl, "", "openssl certificate generation");
+  let nginx_conf = replace_all_str(
+    read_file(G_PROJECT + "/deploy/proxy/nginx.conf"),
+    "127.0.0.1:8081", "127.0.0.1:" + str(G_APP_PORT));
+  write_file(G_WORK + "/nginx.conf", nginx_conf);
+  let nr = List[string]();
+  push(ref nr, "podman"); push(ref nr, "run"); push(ref nr, "-d");
+  push(ref nr, "--name"); push(ref nr, G_NGINX);
+  push(ref nr, "--network"); push(ref nr, "host");
+  push(ref nr, "-v"); push(ref nr, G_WORK + "/nginx.conf:/etc/nginx/nginx.conf:ro");
+  push(ref nr, "-v"); push(ref nr, G_WORK + "/tls:/etc/seedweb/tls:ro");
+  push(ref nr, "docker.io/library/nginx:alpine");
+  run_ok_plain(nr, "", "generated nginx config container failed to start");
+  ready = false;
+  i = 0;
+  while i < 60 {
+    let pa = List[string]();
+    push(ref pa, "-o"); push(ref pa, "/dev/null");
+    push(ref pa, "-w"); push(ref pa, "%{http_code}");
+    push(ref pa, "https://localhost:" + str(G_PROXY_PORT) + "/health/live");
+    let po = ""; let pe = ""; let ps = 0;
+    pcurl(pa, ref po, ref pe, ref ps);
+    if text_trim(po) == "200" { ready = true; i = 60; }
+    if !ready { sleep_ms(250); }
+    i = i + 1;
+  }
+  if !ready {
+    let logs = List[string]();
+    let lg = List[string]();
+    push(ref lg, "podman"); push(ref lg, "logs"); push(ref lg, G_NGINX);
+    let lgo = ""; let lge = ""; let lgs = 0;
+    run_plain(lg, "", ref lgo, ref lge, ref lgs);
+    print(tail_lines(lgo + lge, 15));
+    print(tail_lines(ts_read_or(server_log, ""), 15));
+    fail("generated proxy config did not serve");
+  }
+  let jar = G_WORK + "/jar.txt";
+  let start_hdr = G_WORK + "/start.hdr";
+  let authorize_hdr = G_WORK + "/authorize.hdr";
+  let callback_hdr = G_WORK + "/callback.hdr";
+  let home_html = G_WORK + "/home.html";
+
+  print("generated-oidc: linked account SSO through generated proxy");
+  let code = "";
+  let start_args = List[string]();
+  push(ref start_args, "-D"); push(ref start_args, start_hdr);
+  push(ref start_args, "-o"); push(ref start_args, "/dev/null");
+  push(ref start_args, "-w"); push(ref start_args, "%{http_code}");
+  push(ref start_args, "https://localhost:" + str(G_PROXY_PORT) + "/auth/oidc/start");
+  let s_out = ""; let s_err = ""; let s_status = 0;
+  pcurl(start_args, ref s_out, ref s_err, ref s_status);
+  code = text_trim(s_out);
+  if code != "302" { fail("linked OIDC start returned " + code); }
+  let location = header_location(start_hdr);
+  if !starts_with(location, "https://localhost:" + str(G_FIXTURE_PORT) + "/authorize?") {
+    fail("linked OIDC start location unexpected: " + location);
+  }
+  let auth_args = List[string]();
+  push(ref auth_args, "-D"); push(ref auth_args, authorize_hdr);
+  push(ref auth_args, "-o"); push(ref auth_args, "/dev/null");
+  push(ref auth_args, "-w"); push(ref auth_args, "%{http_code}");
+  push(ref auth_args, location);
+  let a_out = ""; let a_err = ""; let a_status = 0;
+  fixture_curl(auth_args, ref a_out, ref a_err, ref a_status);
+  code = text_trim(a_out);
+  if code != "302" { fail("fixture authorize returned " + code); }
+  let callback = header_location(authorize_hdr);
+  if !starts_with(callback, "https://localhost:" + str(G_PROXY_PORT) + "/auth/oidc/callback?") {
+    fail("fixture callback location unexpected: " + callback);
+  }
+  let cb_args = List[string]();
+  push(ref cb_args, "-c"); push(ref cb_args, jar);
+  push(ref cb_args, "-b"); push(ref cb_args, jar);
+  push(ref cb_args, "-D"); push(ref cb_args, callback_hdr);
+  push(ref cb_args, "-o"); push(ref cb_args, "/dev/null");
+  push(ref cb_args, "-w"); push(ref cb_args, "%{http_code}");
+  push(ref cb_args, callback);
+  let cb_out = ""; let cb_err = ""; let cb_status = 0;
+  pcurl(cb_args, ref cb_out, ref cb_err, ref cb_status);
+  code = text_trim(cb_out);
+  if code != "303" { fail("linked OIDC callback returned " + code); }
+  if !headers_has_secure_session_cookie(callback_hdr) {
+    fail("linked OIDC callback did not set Secure session cookie");
+  }
+  let home_args = List[string]();
+  push(ref home_args, "-b"); push(ref home_args, jar);
+  push(ref home_args, "-o"); push(ref home_args, home_html);
+  push(ref home_args, "-w"); push(ref home_args, "%{http_code}");
+  push(ref home_args, "https://localhost:" + str(G_PROXY_PORT) + "/");
+  let h_out = ""; let h_err = ""; let h_status = 0;
+  pcurl(home_args, ref h_out, ref h_err, ref h_status);
+  code = text_trim(h_out);
+  if code != "200" { fail("linked signed-in home returned " + code); }
+  if !text_contains(ts_read_or(home_html, ""), "Sair") {
+    fail("linked session did not reach home");
+  }
+  let replay = "";
+  let rp_args = List[string]();
+  push(ref rp_args, "-o"); push(ref rp_args, "/dev/null");
+  push(ref rp_args, "-w"); push(ref rp_args, "%{http_code}");
+  push(ref rp_args, callback);
+  let rp_out = ""; let rp_err = ""; let rp_status = 0;
+  pcurl(rp_args, ref rp_out, ref rp_err, ref rp_status);
+  replay = text_trim(rp_out);
+  if replay != "400" { fail("replayed state returned " + replay + " (expected 400)"); }
+
+  print("generated-oidc: unlinked identity denial");
+  let ctl = List[string]();
+  push(ref ctl, "-o"); push(ref ctl, G_WORK + "/control.json");
+  push(ref ctl, "-w"); push(ref ctl, "%{http_code}");
+  push(ref ctl, "https://localhost:" + str(G_FIXTURE_PORT) +
+    "/control/subject?subject=sub-unlinked");
+  let c_out = ""; let c_err = ""; let c_status = 0;
+  fixture_curl(ctl, ref c_out, ref c_err, ref c_status);
+  if text_trim(c_out) != "200" { fail("fixture subject switch failed"); }
+  let u_start_hdr = G_WORK + "/u-start.hdr";
+  let u_auth_hdr = G_WORK + "/u-authorize.hdr";
+  let u_cb_hdr = G_WORK + "/u-callback.hdr";
+  let u_cb_body = G_WORK + "/u-callback.body";
+  let u_home = G_WORK + "/u-home.html";
+  let us_args = List[string]();
+  push(ref us_args, "-D"); push(ref us_args, u_start_hdr);
+  push(ref us_args, "-o"); push(ref us_args, "/dev/null");
+  push(ref us_args, "-w"); push(ref us_args, "%{http_code}");
+  push(ref us_args, "https://localhost:" + str(G_PROXY_PORT) + "/auth/oidc/start");
+  let us_out = ""; let us_err = ""; let us_status = 0;
+  pcurl(us_args, ref us_out, ref us_err, ref us_status);
+  code = text_trim(us_out);
+  if code != "302" { fail("unlinked OIDC start returned " + code); }
+  location = header_location(u_start_hdr);
+  let ua_args = List[string]();
+  push(ref ua_args, "-D"); push(ref ua_args, u_auth_hdr);
+  push(ref ua_args, "-o"); push(ref ua_args, "/dev/null");
+  push(ref ua_args, "-w"); push(ref ua_args, "%{http_code}");
+  push(ref ua_args, location);
+  let ua_out = ""; let ua_err = ""; let ua_status = 0;
+  fixture_curl(ua_args, ref ua_out, ref ua_err, ref ua_status);
+  code = text_trim(ua_out);
+  if code != "302" { fail("unlinked fixture authorize returned " + code); }
+  let u_callback = header_location(u_auth_hdr);
+  let uc_args = List[string]();
+  push(ref uc_args, "-D"); push(ref uc_args, u_cb_hdr);
+  push(ref uc_args, "-o"); push(ref uc_args, u_cb_body);
+  push(ref uc_args, "-w"); push(ref uc_args, "%{http_code}");
+  push(ref uc_args, u_callback);
+  let uc_out = ""; let uc_err = ""; let uc_status = 0;
+  pcurl(uc_args, ref uc_out, ref uc_err, ref uc_status);
+  code = text_trim(uc_out);
+  if code != "403" { fail("unlinked callback returned " + code + " (expected 403)"); }
+  if !text_contains(ts_read_or(u_cb_body, ""), "not linked") {
+    fail("unlinked callback denial body missing");
+  }
+  if headers_has_session_cookie(u_cb_hdr) {
+    fail("unlinked callback issued a session cookie");
+  }
+  let uh_args = List[string]();
+  push(ref uh_args, "-o"); push(ref uh_args, u_home);
+  push(ref uh_args, "-w"); push(ref uh_args, "%{http_code}");
+  push(ref uh_args, "https://localhost:" + str(G_PROXY_PORT) + "/");
+  let uh_out = ""; let uh_err = ""; let uh_status = 0;
+  pcurl(uh_args, ref uh_out, ref uh_err, ref uh_status);
+  code = text_trim(uh_out);
+  if code != "200" { fail("guest home after unlinked denial returned " + code); }
+  if !text_contains(ts_read_or(u_home, ""), "Entrar") {
+    fail("unlinked denial altered guest home");
+  }
+
+  let record = "generated-oidc " + ts_now_iso() + "\n" +
+    "generator=new-project.sd gen_oidc proxy=generated-nginx\n" +
+    "linked=start:302 authorize:302 callback:303 home:200 secure_cookie=yes\n" +
+    "replay=" + replay + "\n" +
+    "unlinked_callback=403 denied_body=yes session_cookie=no guest_home=200\n" +
+    "result=ok\n";
+  write_file(G_RESULT, record);
+  print(text_trim(record));
+  cleanup();
+  print("generated-oidc: ok (recorded in " + G_RESULT + ")");
+}

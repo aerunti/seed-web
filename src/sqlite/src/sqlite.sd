@@ -135,6 +135,30 @@ pub fn sqlite_open(path: string) -> int {
   }
 }
 
+// Task-safe open: no global error state, so a spawned worker may call it.
+pub fn sqlite_open_task(path: string) -> Result[int, string] {
+  let name = sqlite_cbytes(path);
+  unsafe {
+    let dummy: int = 0;
+    let raw: ptr u8 = &dummy;
+    let rc = sqlite3_open_v2(bytes_ptr(name), &raw,
+                             SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, 0);
+    if rc == SQLITE_OK {
+      let handle: int = 0;
+      handle = raw;
+      return Result.Ok(handle);
+    }
+    let msg = "sqlite: open failed";
+    if raw != 0 {
+      let failed = 0;
+      failed = raw;
+      msg = sqlite_cstr(sqlite3_errmsg(failed));
+      sqlite3_close(failed);
+    }
+    return Result.Err(msg);
+  }
+}
+
 pub fn sqlite_open_error() -> string {
   return sqlite_last_open_error;
 }

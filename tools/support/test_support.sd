@@ -1,0 +1,264 @@
+// Shared pure-Seed helpers for SeedWeb tool checks (replaces shell boilerplate:
+// temp cleanup, process capture/spawn, Podman PostgreSQL readiness, timestamps).
+
+import "std.os";
+import "../../../../seed-libs/fs/src/fs.sd";
+import "../../../../seed-libs/process/src/process.sd";
+import "../../../../seed-libs/text/src/text.sd";
+import "../../../../seed-libs/datetime/src/datetime.sd";
+
+pub fn ts_slash(s: string) -> string {
+  let out = Buf();
+  let i = 0;
+  while i < len(s) {
+    let b = byte_at(s, i);
+    if b == 92 { append_u8(ref out, 47); } else { append_u8(ref out, b); }
+    i = i + 1;
+  }
+  return str(bytes(out));
+}
+
+pub fn ts_join(a: string, b: string) -> string {
+  if len(a) == 0 { return b; }
+  if byte_at(a, len(a) - 1) == 47 { return a + b; }
+  return a + "/" + b;
+}
+
+pub fn ts_parent(path: string) -> string {
+  let v = path;
+  if len(v) > 1 && byte_at(v, len(v) - 1) == 47 { v = v[0 .. len(v) - 1]; }
+  let i = len(v) - 1;
+  while i >= 0 && byte_at(v, i) != 47 { i = i - 1; }
+  if i < 0 { return ""; }
+  if i == 0 { return "/"; }
+  return v[0 .. i];
+}
+
+pub fn ts_rm_rf(path: string) -> int {
+  if !file_exists(path) { return 0; }
+  if fs_is_dir(path) {
+    match fs_list(path) {
+      Result.Ok(names) => {
+        let i = 0;
+        while i < len(names) {
+          let name = get(ref names, i);
+          if len(name) > 0 && name != "." && name != ".." {
+            let ignored = ts_rm_rf(ts_join(path, name));
+          }
+          i = i + 1;
+        }
+      }
+      Result.Err(_) => { }
+    }
+  }
+  return remove(path);
+}
+
+pub fn ts_read_or(path: string, fallback: string) -> string {
+  match try_read_file(path) {
+    Result.Ok(text) => { return text; }
+    Result.Err(_) => { return fallback; }
+  }
+  return fallback;
+}
+
+pub fn ts_split_ws(line: string, ref out: List[string]) {
+  let i = 0;
+  while i < len(line) {
+    while i < len(line) && (byte_at(line, i) == 32 || byte_at(line, i) == 9 ||
+                            byte_at(line, i) == 10 || byte_at(line, i) == 13) {
+      i = i + 1;
+    }
+    let start = i;
+    while i < len(line) && byte_at(line, i) != 32 && byte_at(line, i) != 9 &&
+          byte_at(line, i) != 10 && byte_at(line, i) != 13 {
+      i = i + 1;
+    }
+    if i > start { push(ref out, line[start .. i]); }
+  }
+}
+
+pub fn ts_run_args(args: List[string], ref out_stdout: string,
+    ref out_stderr: string, ref out_status: int) {
+  let o = proc_options_new();
+  let r = proc_capture(args, ref o);
+  out_stdout = r.stdout;
+  out_stderr = r.stderr;
+  out_status = r.status;
+}
+
+pub fn ts_run_status(args: List[string]) -> int {
+  let o = proc_options_new();
+  let r = proc_capture(args, ref o);
+  return r.status;
+}
+
+pub fn ts_spawn_log(args: List[string], cwd: string, env_pairs: List[string],
+    stdout_path: string, ref out_pid: int) -> string {
+  let o = proc_spawn_options_new();
+  o.cwd = cwd;
+  let i = 0;
+  while i < len(env_pairs) {
+    push(ref o.env, get(ref env_pairs, i));
+    i = i + 1;
+  }
+  o.stdout = stdout_path;
+  match proc_spawn(args, ref o) {
+    Result.Ok(pid) => { out_pid = pid; return ""; }
+    Result.Err(error) => { return error; }
+  }
+  return "";
+}
+
+pub fn ts_compile(seedc: string, source: string, output: string,
+    ref out_error: string) -> bool {
+  let a = List[string]();
+  push(ref a, seedc);
+  push(ref a, source);
+  push(ref a, output);
+  let out = "";
+  let err = "";
+  let status = 0;
+  ts_run_args(a, ref out, ref err, ref status);
+  if status != 0 {
+    out_error = "compile " + source + " failed: " + out + err;
+    return false;
+  }
+  let ch = List[string]();
+  push(ref ch, "chmod");
+  push(ref ch, "+x");
+  push(ref ch, output);
+  ts_run_args(ch, ref out, ref err, ref status);
+  if status != 0 {
+    out_error = "chmod " + output + " failed: " + err;
+    return false;
+  }
+  return true;
+}
+
+pub fn ts_detect_ws() -> string {
+  let p = ts_slash(cwd());
+  let attempts = 0;
+  while attempts < 10 {
+    if fs_is_dir(p + "/seed-libs") && fs_is_dir(p + "/seed-apps") {
+      return p;
+    }
+    let up = ts_parent(p);
+    if len(up) == 0 || up == p { return ""; }
+    p = up;
+    attempts = attempts + 1;
+  }
+  return "";
+}
+
+pub fn ts_detect_project(ws: string, project: string) -> string {
+  let c = ts_slash(cwd());
+  if file_exists(c + "/seed.toml") && fs_is_dir(c + "/tools") { return c; }
+  let candidate = ws + "/seed-apps/" + project;
+  if file_exists(candidate + "/seed.toml") { return candidate; }
+  return "";
+}
+
+pub fn ts_seedc(ws: string) -> string {
+  let given = ts_slash(env("SEEDC"));
+  if len(given) > 0 { return given; }
+  return ws + "/seed-lang/.build/seedc";
+}
+
+pub fn ts_pg_image() -> string {
+  let image = env("SEEDWEB_TEST_PG_IMAGE");
+  if len(image) == 0 { image = "docker.io/library/postgres:16-alpine"; }
+  return image;
+}
+
+pub fn ts_port_in_use(port: int) -> bool {
+  let a = List[string]();
+  push(ref a, "ss");
+  push(ref a, "-ltn");
+  let out = "";
+  let err = "";
+  let status = 0;
+  ts_run_args(a, ref out, ref err, ref status);
+  if status != 0 { return false; }
+  return text_contains(out, ":" + str(port) + " ");
+}
+
+pub fn ts_podman_start_pg(name: string, image: string, port: int,
+    ref out_error: string) -> bool {
+  let rm = List[string]();
+  push(ref rm, "podman");
+  push(ref rm, "rm");
+  push(ref rm, "-f");
+  push(ref rm, name);
+  let ignored = ts_run_status(rm);
+  let a = List[string]();
+  push(ref a, "podman");
+  push(ref a, "run");
+  push(ref a, "-d");
+  push(ref a, "--name");
+  push(ref a, name);
+  push(ref a, "-e");
+  push(ref a, "POSTGRES_USER=seed");
+  push(ref a, "-e");
+  push(ref a, "POSTGRES_PASSWORD=seed");
+  push(ref a, "-e");
+  push(ref a, "POSTGRES_DB=seed");
+  push(ref a, "-p");
+  push(ref a, "127.0.0.1:" + str(port) + ":5432");
+  push(ref a, image);
+  let out = "";
+  let err = "";
+  let status = 0;
+  ts_run_args(a, ref out, ref err, ref status);
+  if status != 0 {
+    out_error = "PostgreSQL container failed to start: " + out + err;
+    return false;
+  }
+  return true;
+}
+
+pub fn ts_wait_pg(name: string, user: string, db: string, attempts: int) -> bool {
+  let i = 0;
+  while i < attempts {
+    let a = List[string]();
+    push(ref a, "podman");
+    push(ref a, "exec");
+    push(ref a, name);
+    push(ref a, "psql");
+    push(ref a, "-U");
+    push(ref a, user);
+    push(ref a, "-d");
+    push(ref a, db);
+    push(ref a, "-tAc");
+    push(ref a, "select 1");
+    if ts_run_status(a) == 0 { return true; }
+    sleep_ms(1000);
+    i = i + 1;
+  }
+  return false;
+}
+
+pub fn ts_podman_rm(name: string) {
+  let a = List[string]();
+  push(ref a, "podman");
+  push(ref a, "rm");
+  push(ref a, "-f");
+  push(ref a, name);
+  let ignored = ts_run_status(a);
+}
+
+pub fn ts_now_iso() -> string {
+  return datetime_format_iso(datetime_from_unix(clock_epoch_ms() / 1000));
+}
+
+pub fn ts_field_after(text: string, marker: string) -> int {
+  let at = text_find(text, marker);
+  if at < 0 { return 0 - 1; }
+  let p = at + len(marker);
+  let q = p;
+  while q < len(text) && byte_at(text, q) >= 48 && byte_at(text, q) <= 57 {
+    q = q + 1;
+  }
+  if q == p { return 0 - 1; }
+  return int(text[p .. q]);
+}

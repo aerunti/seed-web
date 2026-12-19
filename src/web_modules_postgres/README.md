@@ -17,4 +17,4 @@ schema boundary and expose documented functions for cross-module operations.
 
 Metadata validation and dependency-ordered PostgreSQL application are covered
 by the disposable cluster integration harness in
-`web_auth_postgres/tests/run-postgres-integration.sh`.
+`web_auth_postgres/tests/run-postgres-integration.sd`.

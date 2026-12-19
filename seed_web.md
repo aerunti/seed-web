@@ -92,9 +92,9 @@ are copies of `seed-libs` plus `seed_web.sd` as the aggregator).
 - Persistence: `persist` gives one neutral SQL contract over SQLite,
   PostgreSQL, and MySQL/MariaDB (parameterized SQL, no ORM); migrations use a
   SHA-256 ledger and reject edits to applied SQL.
-- Full starter: `bash tools/new-project.sh ../app name` generates config,
-  migrations (`tools/migrate.sh`), bootstrap (`tools/auth-bootstrap.sh`), and
-  server wrapper (`tools/auth-server.sh`). See `seed-web/README.md`,
+- Full starter: `tools/new-project.sd ../app name` generates config,
+  migrations (`tools/migrate.sd`), bootstrap (`tools/auth-bootstrap.sd`), and
+  server wrapper (`tools/auth-server.sd`). See `seed-web/README.md`,
   `docs/PACKAGES.md`, `docs/FIRST_MODULE.md`, `docs/DEPLOYMENT.md`, and
   `src/web_framework/README.md`.
 
@@ -151,5 +151,5 @@ fn main() {
   `libssl`, `libpq`. Prefer minimal imports when they are not needed and check
   runtime libraries are available on the host.
 - **Isolation:** do not modify `spec/`, `toolchain/`, or other languages'
-  directories. `build.sh` must clean artifacts with `BUILD_CLEAN=1`, compile
+  directories. `build.sd` must clean artifacts with `BUILD_CLEAN=1`, compile
   from scratch to `./logstats`, and support incremental builds otherwise.

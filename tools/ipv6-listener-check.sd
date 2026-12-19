@@ -1,0 +1,538 @@
+#!/usr/bin/env seed
+// Direct IPv6 listener check (replaces tools/ipv6-listener-check.sd):
+// HTTP_LISTEN_IPV6=true (IPv6 loopback only) and dual (IPv4 + IPv6 loopback),
+// trusted proxy matching for ::1, login/CSRF and signed-in home on both.
+
+import "std.os";
+import "support/test_support.sd";
+
+let G_WORK = "";
+let G_PG = "seedweb-ipv6-pg";
+let G_APP_PID = 0;
+let G_PROJECT = "";
+let G_WS = "";
+let G_SEEDC = "";
+let G_PORT = 0;
+let G_CONNINFO = "host=127.0.0.1 port=5432 dbname=seed user=seed sslmode=disable connect_timeout=3";
+
+fn cleanup() {
+  if G_APP_PID > 0 {
+    let ignored = proc_kill(G_APP_PID, 9);
+    let ignored_wait = proc_wait_timeout(G_APP_PID, 500);
+    G_APP_PID = 0;
+  }
+  if len(G_PG) > 0 { ts_podman_rm(G_PG); }
+  if len(G_WORK) > 0 {
+    let ignored = ts_rm_rf(G_WORK);
+    G_WORK = "";
+  }
+}
+
+fn fail(msg: string) {
+  print("ipv6-listener: FAIL - " + msg);
+  cleanup();
+  exit(1);
+}
+
+fn extract_csrf(text: string) -> string {
+  let marker = "name=csrf value='";
+  let at = text_find(text, marker);
+  if at < 0 { return ""; }
+  let start = at + len(marker);
+  let i = start;
+  while i < len(text) && byte_at(text, i) != 39 { i = i + 1; }
+  return text[start .. i];
+}
+
+fn split_ws(line: string, ref out: List[string]) {
+  ts_split_ws(line, ref out);
+}
+
+fn v6_run(path: string, extra: List[string], ref out_stdout: string,
+    ref out_stderr: string, ref out_status: int) {
+  let a = List[string]();
+  push(ref a, "curl");
+  push(ref a, "--noproxy");
+  push(ref a, "*");
+  push(ref a, "-g");
+  push(ref a, "-6");
+  push(ref a, "-s");
+  push(ref a, "--max-time");
+  push(ref a, "10");
+  let i = 0;
+  while i < len(extra) {
+    push(ref a, get(ref extra, i));
+    i = i + 1;
+  }
+  push(ref a, "http://[::1]:" + str(G_PORT) + path);
+  ts_run_args(a, ref out_stdout, ref out_stderr, ref out_status);
+}
+
+fn v6_code(path: string, extra: List[string]) -> string {
+  let out = "";
+  let err = "";
+  let status = 0;
+  v6_run(path, extra, ref out, ref err, ref status);
+  return text_trim(out);
+}
+
+fn v4_code(path: string) -> string {
+  let a = List[string]();
+  push(ref a, "curl");
+  push(ref a, "--noproxy");
+  push(ref a, "*");
+  push(ref a, "-s");
+  push(ref a, "--max-time");
+  push(ref a, "3");
+  push(ref a, "-o");
+  push(ref a, "/dev/null");
+  push(ref a, "-w");
+  push(ref a, "%{http_code}");
+  push(ref a, "http://127.0.0.1:" + str(G_PORT) + path);
+  let out = "";
+  let err = "";
+  let status = 0;
+  ts_run_args(a, ref out, ref err, ref status);
+  return text_trim(out);
+}
+
+fn start_server(trusted: string, mode: string, log_path: string,
+    pgpass: string) -> int {
+  let a = List[string]();
+  push(ref a, G_WORK + "/auth_server");
+  push(ref a, str(G_PORT));
+  push(ref a, G_CONNINFO);
+  push(ref a, "false");
+  push(ref a, trusted);
+  push(ref a, "");
+  push(ref a, "16384");
+  push(ref a, "65536");
+  push(ref a, "5000");
+  push(ref a, "30000");
+  push(ref a, mode);
+  let o = proc_spawn_options_new();
+  push(ref o.env, "PGPASSFILE=" + pgpass);
+  o.stdout = log_path;
+  let pid = 0;
+  match proc_spawn(a, ref o) {
+    Result.Ok(started) => { pid = started; }
+    Result.Err(error) => { fail("spawn auth server: " + error); }
+  }
+  return pid;
+}
+
+fn ss_text() -> string {
+  let a = List[string]();
+  push(ref a, "ss");
+  push(ref a, "-ltn");
+  let out = "";
+  let err = "";
+  let status = 0;
+  ts_run_args(a, ref out, ref err, ref status);
+  return out;
+}
+
+fn local_addr_first(text: string, port: int) -> string {
+  let needle = ":" + str(port);
+  let start = 0;
+  let i = 0;
+  while i <= len(text) {
+    if i == len(text) || byte_at(text, i) == 10 {
+      let toks = List[string]();
+      split_ws(text[start .. i], ref toks);
+      if len(toks) >= 4 && text_contains(get(ref toks, 3), needle) {
+        return get(ref toks, 3);
+      }
+      start = i + 1;
+    }
+    i = i + 1;
+  }
+  return "";
+}
+
+fn local_addrs_sorted(text: string, port: int) -> string {
+  let needle = ":" + str(port);
+  let found = List[string]();
+  let start = 0;
+  let i = 0;
+  while i <= len(text) {
+    if i == len(text) || byte_at(text, i) == 10 {
+      let toks = List[string]();
+      split_ws(text[start .. i], ref toks);
+      if len(toks) >= 4 && text_contains(get(ref toks, 3), needle) {
+        let value = get(ref toks, 3);
+        let seen = false;
+        let k = 0;
+        while k < len(found) {
+          if get(ref found, k) == value { seen = true; }
+          k = k + 1;
+        }
+        if !seen { push(ref found, value); }
+      }
+      start = i + 1;
+    }
+    i = i + 1;
+  }
+  let n = len(found);
+  let a = 0;
+  while a < n {
+    let b = a + 1;
+    while b < n {
+      if text_cmp(get(ref found, b), get(ref found, a)) < 0 {
+        let tmp = get(ref found, a);
+        set(ref found, a, get(ref found, b));
+        set(ref found, b, tmp);
+      }
+      b = b + 1;
+    }
+    a = a + 1;
+  }
+  let out = "";
+  let k = 0;
+  while k < len(found) {
+    if k > 0 { out = out + ","; }
+    out = out + get(ref found, k);
+    k = k + 1;
+  }
+  return out;
+}
+
+fn login_code_v6(jar: string, csrf: string, xff: string, password: string) -> string {
+  let extra = List[string]();
+  push(ref extra, "-b");
+  push(ref extra, jar);
+  push(ref extra, "-c");
+  push(ref extra, jar);
+  push(ref extra, "-o");
+  push(ref extra, "/dev/null");
+  push(ref extra, "-w");
+  push(ref extra, "%{http_code}");
+  push(ref extra, "-X");
+  push(ref extra, "POST");
+  if len(xff) > 0 {
+    push(ref extra, "-H");
+    push(ref extra, "X-Forwarded-For: " + xff);
+  }
+  push(ref extra, "-H");
+  push(ref extra, "Content-Type: application/x-www-form-urlencoded");
+  push(ref extra, "--data-urlencode");
+  push(ref extra, "csrf=" + csrf);
+  push(ref extra, "--data-urlencode");
+  push(ref extra, "email=admin@example.test");
+  push(ref extra, "--data-urlencode");
+  push(ref extra, "password=" + password);
+  return v6_code("/login", extra);
+}
+
+fn main() {
+  G_WS = ts_detect_ws();
+  if len(G_WS) == 0 { die("run from the Seed workspace"); }
+  G_PROJECT = ts_detect_project(G_WS, "seed-web");
+  if len(G_PROJECT) == 0 { die("SeedWeb project root not found"); }
+  G_SEEDC = ts_seedc(G_WS);
+  let image = ts_pg_image();
+  G_PORT = 18296;
+  let given_port = env("SEEDWEB_IPV6_PORT");
+  if len(given_port) > 0 { G_PORT = int(given_port); }
+  match fs_temp_dir("seedweb-ipv6-") {
+    Result.Ok(path) => { G_WORK = ts_slash(path); }
+    Result.Err(error) => { fail("cannot create work dir: " + error); }
+  }
+  let work = G_WORK;
+  let build_dir = G_PROJECT + "/build";
+  if !fs_is_dir(build_dir) { let ignored = fs_mkdir(build_dir); }
+  let result_file = build_dir + "/ipv6-listener-latest.txt";
+  let password = "ipv6-pass";
+  print("ipv6-listener: starting disposable PostgreSQL");
+  if ts_port_in_use(5432) {
+    fail("loopback port 5432 is in use; stop the owning service first");
+  }
+  if ts_port_in_use(G_PORT) {
+    fail("loopback port " + str(G_PORT) + " is in use; stop the owning service first");
+  }
+  let start_err = "";
+  if !ts_podman_start_pg(G_PG, image, 5432, ref start_err) { fail(start_err); }
+  if !ts_wait_pg(G_PG, "seed", "seed", 90) {
+    fail("PostgreSQL container did not become ready");
+  }
+  let pgpass = work + "/pgpass";
+  write_file(pgpass, "127.0.0.1:5432:seed:seed:seed\n");
+  let ch = List[string]();
+  push(ref ch, "chmod");
+  push(ref ch, "600");
+  push(ref ch, pgpass);
+  if ts_run_status(ch) != 0 { fail("chmod pgpass failed"); }
+  print("ipv6-listener: building auth server and bootstrap");
+  let compile_err = "";
+  if !ts_compile(G_SEEDC, G_PROJECT + "/examples/auth_server/main.sd",
+      work + "/auth_server", ref compile_err) {
+    fail("auth server build failed: " + compile_err);
+  }
+  if !ts_compile(G_SEEDC, G_PROJECT + "/examples/auth_server/bootstrap.sd",
+      work + "/bootstrap", ref compile_err) {
+    fail("bootstrap build failed: " + compile_err);
+  }
+  print("ipv6-listener: invalid flag must be refused");
+  let ia = List[string]();
+  push(ref ia, work + "/auth_server");
+  push(ref ia, "18297");
+  push(ref ia, G_CONNINFO);
+  push(ref ia, "false");
+  push(ref ia, "");
+  push(ref ia, "");
+  push(ref ia, "16384");
+  push(ref ia, "65536");
+  push(ref ia, "5000");
+  push(ref ia, "30000");
+  push(ref ia, "maybe");
+  let io = proc_spawn_options_new();
+  push(ref io.env, "PGPASSFILE=" + pgpass);
+  io.stdout = work + "/invalid.log";
+  match proc_spawn(ia, ref io) {
+    Result.Ok(pid) => {
+      let rc = proc_wait_timeout(pid, 10000);
+      if rc == 0 { fail("invalid HTTP_LISTEN_IPV6 flag accepted"); }
+    }
+    Result.Err(error) => { fail("spawn invalid flag: " + error); }
+  }
+  let invalid_log = ts_read_or(work + "/invalid.log", "");
+  if !text_contains(invalid_log, "HTTP_LISTEN_IPV6 must be false, true, or dual") {
+    fail("invalid flag refusal message missing: " + invalid_log);
+  }
+  print("ipv6-listener: starting server with IPv6 listener and trusted peer ::1");
+  let server_log = work + "/server.log";
+  G_APP_PID = start_server("::1", "true", server_log, pgpass);
+  let no_extra = List[string]();
+  let live_extra = List[string]();
+  push(ref live_extra, "-o");
+  push(ref live_extra, "/dev/null");
+  push(ref live_extra, "-w");
+  push(ref live_extra, "%{http_code}");
+  let ready = false;
+  let attempt = 0;
+  while attempt < 60 && !ready {
+    if v6_code("/health/live", live_extra) == "200" { ready = true; }
+    else { sleep_ms(250); }
+    attempt = attempt + 1;
+  }
+  if !ready {
+    fail("auth server did not serve on ::1: " + ts_read_or(server_log, ""));
+  }
+  let pw_file = work + "/password.txt";
+  write_file(pw_file, password);
+  let ba = List[string]();
+  push(ref ba, work + "/bootstrap");
+  push(ref ba, G_CONNINFO);
+  push(ref ba, "admin@example.test");
+  push(ref ba, "Admin");
+  let bo = proc_spawn_options_new();
+  push(ref bo.env, "PGPASSFILE=" + pgpass);
+  bo.stdin = pw_file;
+  bo.stdout = work + "/bootstrap.log";
+  match proc_spawn(ba, ref bo) {
+    Result.Ok(pid) => {
+      let rc = proc_wait_timeout(pid, 30000);
+      if rc != 0 {
+        fail("bootstrap failed: " + ts_read_or(work + "/bootstrap.log", "") +
+          ts_read_or(server_log, ""));
+      }
+    }
+    Result.Err(error) => { fail("bootstrap spawn: " + error); }
+  }
+  let jar = work + "/jar.txt";
+  let login_html = work + "/login.html";
+  let get_extra = List[string]();
+  push(ref get_extra, "-c");
+  push(ref get_extra, jar);
+  push(ref get_extra, "-o");
+  push(ref get_extra, login_html);
+  let go = "";
+  let ge = "";
+  let gs = 0;
+  v6_run("/login", get_extra, ref go, ref ge, ref gs);
+  if gs != 0 { fail("IPv6 GET /login failed: " + ge); }
+  let csrf = extract_csrf(ts_read_or(login_html, ""));
+  if len(csrf) == 0 { fail("IPv6 login page has no CSRF token"); }
+  let no_xff_code = login_code_v6(jar, csrf, "", password);
+  if no_xff_code != "503" {
+    fail("trusted IPv6 peer without XFF returned " + no_xff_code + " (expected 503)");
+  }
+  let login2 = work + "/login2.html";
+  let get_extra2 = List[string]();
+  push(ref get_extra2, "-c");
+  push(ref get_extra2, jar);
+  push(ref get_extra2, "-o");
+  push(ref get_extra2, login2);
+  v6_run("/login", get_extra2, ref go, ref ge, ref gs);
+  if gs != 0 { fail("IPv6 GET /login (second) failed: " + ge); }
+  csrf = extract_csrf(ts_read_or(login2, ""));
+  let login_code = login_code_v6(jar, csrf, "203.0.113.9", password);
+  if login_code != "303" {
+    fail("trusted IPv6 peer with forwarded client returned " + login_code);
+  }
+  let home_html = work + "/home.html";
+  let home_extra = List[string]();
+  push(ref home_extra, "-b");
+  push(ref home_extra, jar);
+  push(ref home_extra, "-o");
+  push(ref home_extra, home_html);
+  push(ref home_extra, "-w");
+  push(ref home_extra, "%{http_code}");
+  let home_code = v6_code("/", home_extra);
+  if home_code != "200" { fail("signed-in IPv6 home returned " + home_code); }
+  if !text_contains(ts_read_or(home_html, ""), "Sair") {
+    fail("IPv6 session did not sign in");
+  }
+  let ipv4_closed_code = v4_code("/health/live");
+  if ipv4_closed_code != "000" {
+    fail("IPv4 listener unexpectedly active in IPv6 mode (" + ipv4_closed_code + ")");
+  }
+  let list_addr = local_addr_first(ss_text(), G_PORT);
+  if !text_starts_with(list_addr, "[::1]") {
+    fail("server did not bind IPv6 loopback (" + list_addr + ")");
+  }
+  print("ipv6-listener: bound=" + list_addr +
+    " peer=::1 login=303 home=200 ipv4=closed");
+  print("ipv6-listener: restarting in dual-stack mode (IPv4 + IPv6 loopback)");
+  let ignored_kill = proc_kill(G_APP_PID, 9);
+  let ignored_wait = proc_wait_timeout(G_APP_PID, 1000);
+  G_APP_PID = 0;
+  let wait_free = 0;
+  while wait_free < 40 && ts_port_in_use(G_PORT) {
+    sleep_ms(100);
+    wait_free = wait_free + 1;
+  }
+  let dual_log = work + "/server-dual.log";
+  G_APP_PID = start_server("127.0.0.1,::1", "dual", dual_log, pgpass);
+  let dual_ready = false;
+  attempt = 0;
+  while attempt < 60 && !dual_ready {
+    let v4_live = v4_code("/health/live");
+    let v6_live = v6_code("/health/live", live_extra);
+    if v4_live == "200" && v6_live == "200" { dual_ready = true; }
+    else { sleep_ms(250); }
+    attempt = attempt + 1;
+  }
+  if !dual_ready {
+    fail("dual-stack server did not serve on both loopbacks: " +
+      ts_read_or(dual_log, ""));
+  }
+  let dual_addrs = local_addrs_sorted(ss_text(), G_PORT);
+  if !text_contains(dual_addrs, "127.0.0.1:" + str(G_PORT)) {
+    fail("dual mode did not bind IPv4 loopback (" + dual_addrs + ")");
+  }
+  if !text_contains(dual_addrs, "[::1]:" + str(G_PORT)) {
+    fail("dual mode did not bind IPv6 loopback (" + dual_addrs + ")");
+  }
+  let v6jar = work + "/dual-v6-jar.txt";
+  let dual_v6_login_html = work + "/dual-v6-login.html";
+  let v6get = List[string]();
+  push(ref v6get, "-c");
+  push(ref v6get, v6jar);
+  push(ref v6get, "-o");
+  push(ref v6get, dual_v6_login_html);
+  v6_run("/login", v6get, ref go, ref ge, ref gs);
+  if gs != 0 { fail("dual IPv6 GET /login failed: " + ge); }
+  let v6csrf = extract_csrf(ts_read_or(dual_v6_login_html, ""));
+  if len(v6csrf) == 0 { fail("dual IPv6 login page has no CSRF token"); }
+  let v6_login = login_code_v6(v6jar, v6csrf, "203.0.113.11", password);
+  if v6_login != "303" { fail("dual IPv6 login returned " + v6_login); }
+  let dual_v6_home = work + "/dual-v6-home.html";
+  let v6home = List[string]();
+  push(ref v6home, "-b");
+  push(ref v6home, v6jar);
+  push(ref v6home, "-o");
+  push(ref v6home, dual_v6_home);
+  push(ref v6home, "-w");
+  push(ref v6home, "%{http_code}");
+  let v6_home = v6_code("/", v6home);
+  if v6_home != "200" { fail("dual IPv6 home returned " + v6_home); }
+  if !text_contains(ts_read_or(dual_v6_home, ""), "Sair") {
+    fail("dual IPv6 home not signed in");
+  }
+  let v4jar = work + "/dual-v4-jar.txt";
+  let dual_v4_login_html = work + "/dual-v4-login.html";
+  let v4get = List[string]();
+  push(ref v4get, "curl");
+  push(ref v4get, "--noproxy");
+  push(ref v4get, "*");
+  push(ref v4get, "-s");
+  push(ref v4get, "--max-time");
+  push(ref v4get, "10");
+  push(ref v4get, "-c");
+  push(ref v4get, v4jar);
+  push(ref v4get, "-o");
+  push(ref v4get, dual_v4_login_html);
+  push(ref v4get, "http://127.0.0.1:" + str(G_PORT) + "/login");
+  ts_run_args(v4get, ref go, ref ge, ref gs);
+  if gs != 0 { fail("dual IPv4 GET /login failed: " + ge); }
+  let v4csrf = extract_csrf(ts_read_or(dual_v4_login_html, ""));
+  if len(v4csrf) == 0 { fail("dual IPv4 login page has no CSRF token"); }
+  let v4post = List[string]();
+  push(ref v4post, "curl");
+  push(ref v4post, "--noproxy");
+  push(ref v4post, "*");
+  push(ref v4post, "-s");
+  push(ref v4post, "--max-time");
+  push(ref v4post, "10");
+  push(ref v4post, "-b");
+  push(ref v4post, v4jar);
+  push(ref v4post, "-c");
+  push(ref v4post, v4jar);
+  push(ref v4post, "-o");
+  push(ref v4post, "/dev/null");
+  push(ref v4post, "-w");
+  push(ref v4post, "%{http_code}");
+  push(ref v4post, "-X");
+  push(ref v4post, "POST");
+  push(ref v4post, "-H");
+  push(ref v4post, "X-Forwarded-For: 203.0.113.12");
+  push(ref v4post, "-H");
+  push(ref v4post, "Content-Type: application/x-www-form-urlencoded");
+  push(ref v4post, "--data-urlencode");
+  push(ref v4post, "csrf=" + v4csrf);
+  push(ref v4post, "--data-urlencode");
+  push(ref v4post, "email=admin@example.test");
+  push(ref v4post, "--data-urlencode");
+  push(ref v4post, "password=" + password);
+  push(ref v4post, "http://127.0.0.1:" + str(G_PORT) + "/login");
+  ts_run_args(v4post, ref go, ref ge, ref gs);
+  let v4_login = text_trim(go);
+  if v4_login != "303" { fail("dual IPv4 login returned " + v4_login); }
+  let dual_v4_home = work + "/dual-v4-home.html";
+  let v4home = List[string]();
+  push(ref v4home, "curl");
+  push(ref v4home, "--noproxy");
+  push(ref v4home, "*");
+  push(ref v4home, "-s");
+  push(ref v4home, "--max-time");
+  push(ref v4home, "10");
+  push(ref v4home, "-b");
+  push(ref v4home, v4jar);
+  push(ref v4home, "-o");
+  push(ref v4home, dual_v4_home);
+  push(ref v4home, "-w");
+  push(ref v4home, "%{http_code}");
+  push(ref v4home, "http://127.0.0.1:" + str(G_PORT) + "/");
+  ts_run_args(v4home, ref go, ref ge, ref gs);
+  let v4_home = text_trim(go);
+  if v4_home != "200" { fail("dual IPv4 home returned " + v4_home); }
+  if !text_contains(ts_read_or(dual_v4_home, ""), "Sair") {
+    fail("dual IPv4 home not signed in");
+  }
+  print("ipv6-listener: dual " + dual_addrs +
+    " ipv4=303/200 ipv6=303/200");
+  let record = "ipv6-listener " + ts_now_iso() + "\n" +
+    "listen_addr=" + list_addr + "\n" +
+    "trusted_proxy_peer=::1\n" +
+    "no_xff_login_code=" + no_xff_code + "\n" +
+    "forwarded_login_code=" + login_code + " home_code=" + home_code + "\n" +
+    "ipv4_loopback_code=" + ipv4_closed_code + "\n" +
+    "dual_listen_addrs=" + dual_addrs + "\n" +
+    "dual_ipv4_login=" + v4_login + " dual_ipv4_home=" + v4_home + "\n" +
+    "dual_ipv6_login=" + v6_login + " dual_ipv6_home=" + v6_home + "\n";
+  write_file(result_file, record);
+  print(text_trim(record));
+  cleanup();
+  print("ipv6-listener: ok (recorded in " + result_file + ")");
+}

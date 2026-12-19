@@ -1,0 +1,409 @@
+#!/usr/bin/env seed
+// Disposable local HTTPS OIDC provider fixture (replaces oidc_fixture.sd).
+// Usage: oidc_fixture.sd WORKDIR PORT [CLIENT_ID] [SUBJECT]
+
+import "std.os";
+import "../../../seed-libs/process/src/process.sd";
+import "../../../seed-libs/text/src/text.sd";
+import "../../../seed-libs/crypto/src/crypto.sd";
+import "../../../seed-libs/http/src/http.sd";
+import "../../../seed-libs/http/src/http_tls.sd";
+import "../../../seed-libs/json/src/json.sd";
+
+let G_WORK = "";
+let G_PORT = 0;
+let G_CLIENT = "web-app";
+let G_SUBJECT = "sub-linked";
+let G_ACTIVE = "key1";
+let G_ISSUER = "";
+let G_CA = "";
+let G_CERT = "";
+let G_KEY = "";
+let G_KEY1 = "";
+let G_KEY2 = "";
+let G_JWK1 = "";
+let G_JWK2 = "";
+
+fn run_ok(args: List[string], label: string) {
+  let o = proc_options_new();
+  let r = proc_capture(args, ref o);
+  if r.status != 0 { die("oidc-fixture: " + label + " failed: " + r.stdout + r.stderr); }
+}
+
+fn mkdir_p(path: string) {
+  if len(path) == 0 || file_exists(path) { return; }
+  if fs_is_dir(path) { return; }
+  let i = 0;
+  let start = 0;
+  while i <= len(path) {
+    if i == len(path) || byte_at(path, i) == 47 {
+      if i > start {
+        let part = path[0 .. i];
+        if !file_exists(part) { let ignored = fs_mkdir(part); }
+      }
+      start = i + 1;
+    }
+    i = i + 1;
+  }
+}
+
+fn hex_nibble(c: int) -> int {
+  if c >= 48 && c <= 57 { return c - 48; }
+  if c >= 97 && c <= 102 { return c - 87; }
+  if c >= 65 && c <= 70 { return c - 55; }
+  return 0 - 1;
+}
+
+fn b64url_std(encoded: string) -> string {
+  let out = Buf();
+  let i = 0;
+  while i < len(encoded) {
+    let c = byte_at(encoded, i);
+    if c == 43 { append_u8(ref out, 45); }
+    else if c == 47 { append_u8(ref out, 95); }
+    else if c != 61 && c != 10 && c != 13 { append_u8(ref out, c); }
+    i = i + 1;
+  }
+  return str(bytes(out));
+}
+
+fn b64url_text(text: string) -> string {
+  return b64url_std(text_b64_encode_string(bytes(text)));
+}
+
+fn b64url_sha256(text: string) -> string {
+  let raw = sha256(bytes(text));
+  return b64url_std(text_b64_encode_string(raw));
+}
+
+fn modulus_jwk(kid: string, key_path: string) -> string {
+  let a = List[string]();
+  push(ref a, "openssl"); push(ref a, "rsa"); push(ref a, "-in"); push(ref a, key_path);
+  push(ref a, "-modulus"); push(ref a, "-noout");
+  let o = proc_options_new();
+  let r = proc_capture(a, ref o);
+  if r.status != 0 { die("oidc-fixture: modulus failed"); }
+  let eq = text_find(r.stdout, "=");
+  let hex = text_trim(r.stdout[eq + 1 .. len(r.stdout)]);
+  let n = len(hex) / 2;
+  let raw = buffer(n);
+  let i = 0;
+  let k = 0;
+  while i + 1 < len(hex) {
+    raw[k] = hex_nibble(byte_at(hex, i)) * 16 + hex_nibble(byte_at(hex, i + 1));
+    k = k + 1;
+    i = i + 2;
+  }
+  let b64 = b64url_std(text_b64_encode_string(raw));
+  return "{\"kty\":\"RSA\",\"kid\":\"" + kid + "\",\"use\":\"sig\",\"alg\":\"RS256\",\"n\":\"" +
+    b64 + "\",\"e\":\"AQAB\"}";
+}
+
+fn prepare() {
+  G_CA = G_WORK + "/ca.pem";
+  let ca_key = G_WORK + "/ca.key";
+  G_CERT = G_WORK + "/server.pem";
+  let server_csr = G_WORK + "/server.csr";
+  G_KEY = G_WORK + "/server.key";
+  let ext = G_WORK + "/server.ext";
+  G_KEY1 = G_WORK + "/rsa1.pem";
+  G_KEY2 = G_WORK + "/rsa2.pem";
+  mkdir_p(G_WORK);
+  if !file_exists(G_CA) {
+    let a = List[string]();
+    push(ref a, "openssl"); push(ref a, "req"); push(ref a, "-x509");
+    push(ref a, "-newkey"); push(ref a, "rsa:2048"); push(ref a, "-nodes");
+    push(ref a, "-keyout"); push(ref a, ca_key); push(ref a, "-out"); push(ref a, G_CA);
+    push(ref a, "-days"); push(ref a, "2"); push(ref a, "-subj"); push(ref a, "/CN=SeedWeb Test OIDC CA");
+    run_ok(a, "prepare ca");
+  }
+  if !file_exists(G_CERT) {
+    let a = List[string]();
+    push(ref a, "openssl"); push(ref a, "req"); push(ref a, "-newkey"); push(ref a, "rsa:2048");
+    push(ref a, "-nodes"); push(ref a, "-keyout"); push(ref a, G_KEY);
+    push(ref a, "-out"); push(ref a, server_csr); push(ref a, "-subj"); push(ref a, "/CN=localhost");
+    run_ok(a, "prepare server key");
+    write_file(ext, "subjectAltName=DNS:localhost,IP:127.0.0.1\n");
+    a = List[string]();
+    push(ref a, "openssl"); push(ref a, "x509"); push(ref a, "-req");
+    push(ref a, "-in"); push(ref a, server_csr); push(ref a, "-CA"); push(ref a, G_CA);
+    push(ref a, "-CAkey"); push(ref a, ca_key); push(ref a, "-CAcreateserial");
+    push(ref a, "-out"); push(ref a, G_CERT); push(ref a, "-days"); push(ref a, "2");
+    push(ref a, "-extfile"); push(ref a, ext);
+    run_ok(a, "prepare server cert");
+  }
+  if !file_exists(G_KEY1) {
+    let a = List[string]();
+    push(ref a, "openssl"); push(ref a, "genrsa"); push(ref a, "-out"); push(ref a, G_KEY1); push(ref a, "2048");
+    run_ok(a, "prepare key1");
+  }
+  if !file_exists(G_KEY2) {
+    let a = List[string]();
+    push(ref a, "openssl"); push(ref a, "genrsa"); push(ref a, "-out"); push(ref a, G_KEY2); push(ref a, "2048");
+    run_ok(a, "prepare key2");
+  }
+  G_JWK1 = modulus_jwk("key1", G_KEY1);
+  G_JWK2 = modulus_jwk("key2", G_KEY2);
+}
+
+fn json_text(value: string) -> string {
+  return json_quote_string(value);
+}
+
+fn url_decode(s: string) -> string {
+  let out = Buf();
+  let i = 0;
+  while i < len(s) {
+    let c = byte_at(s, i);
+    if c == 43 { append_u8(ref out, 32); i = i + 1; }
+    else if c == 37 && i + 2 < len(s) {
+      let hi = hex_nibble(byte_at(s, i + 1));
+      let lo = hex_nibble(byte_at(s, i + 2));
+      if hi >= 0 && lo >= 0 { append_u8(ref out, hi * 16 + lo); i = i + 3; }
+      else { append_u8(ref out, c); i = i + 1; }
+    } else { append_u8(ref out, c); i = i + 1; }
+  }
+  return str(bytes(out));
+}
+
+fn url_encode(s: string) -> string {
+  let hex = "0123456789ABCDEF";
+  let out = Buf();
+  let i = 0;
+  while i < len(s) {
+    let c = byte_at(s, i);
+    let safe = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+      (c >= 48 && c <= 57) || c == 45 || c == 46 || c == 95 || c == 126;
+    if safe { append_u8(ref out, c); }
+    else {
+      append_u8(ref out, 37);
+      append_u8(ref out, byte_at(hex, (c >> 4) & 15));
+      append_u8(ref out, byte_at(hex, c & 15));
+    }
+    i = i + 1;
+  }
+  return str(bytes(out));
+}
+
+fn query_param(query: string, name: string) -> string {
+  let start = 0;
+  let i = 0;
+  while i <= len(query) {
+    if i == len(query) || byte_at(query, i) == 38 {
+      let part = query[start .. i];
+      let eq = text_find(part, "=");
+      let key = part;
+      let val = "";
+      if eq >= 0 { key = part[0 .. eq]; val = part[eq + 1 .. len(part)]; }
+      if url_decode(key) == name { return url_decode(val); }
+      start = i + 1;
+    }
+    i = i + 1;
+  }
+  return "";
+}
+
+fn split_path_query(target: string, ref path: string, ref query: string) {
+  let q = text_find(target, "?");
+  if q < 0 { path = target; query = ""; }
+  else { path = target[0 .. q]; query = target[q + 1 .. len(target)]; }
+}
+
+fn send_bytes(ref conn: HttpsConn, ref socket: file, status: int,
+    reason: string, content_type: string, body: string) {
+  let resp = "HTTP/1.1 " + str(status) + " " + reason + "\r\nContent-Type: " +
+    content_type + "\r\nContent-Length: " + str(len(body)) +
+    "\r\nConnection: close\r\n\r\n" + body;
+  let ignored = https_conn_write(ref conn, ref socket, resp, 5000);
+}
+
+fn send_json(ref conn: HttpsConn, ref socket: file, status: int,
+    reason: string, body: string) {
+  send_bytes(ref conn, ref socket, status, reason, "application/json", body);
+}
+
+fn sign_id_token(subject: string, nonce: string) -> string {
+  let kid = G_ACTIVE;
+  let key_path = G_KEY1;
+  if kid == "key2" { key_path = G_KEY2; }
+  let now = clock_epoch_ms() / 1000;
+  let header = "{\"alg\":\"RS256\",\"typ\":\"JWT\",\"kid\":\"" + kid + "\"}";
+  let claims = "{\"iss\":" + json_text(G_ISSUER) + ",\"aud\":" +
+    json_text(G_CLIENT) + ",\"sub\":" + json_text(subject) + ",\"nonce\":" +
+    json_text(nonce) + ",\"iat\":" + str(now) + ",\"exp\":" + str(now + 600) +
+    ",\"email\":" + json_text(subject + "@example.test") +
+    ",\"email_verified\":true,\"name\":" + json_text("Fixture " + subject) + "}";
+  let signing = b64url_text(header) + "." + b64url_text(claims);
+  let in_path = G_WORK + "/signing.txt";
+  let sig_path = G_WORK + "/signature.bin";
+  write_file(in_path, signing);
+  let a = List[string]();
+  push(ref a, "openssl"); push(ref a, "dgst"); push(ref a, "-sha256");
+  push(ref a, "-sign"); push(ref a, key_path);
+  push(ref a, "-out"); push(ref a, sig_path); push(ref a, in_path);
+  run_ok(a, "sign id token");
+  let b = List[string]();
+  push(ref b, "openssl"); push(ref b, "base64"); push(ref b, "-A");
+  push(ref b, "-in"); push(ref b, sig_path);
+  let po = proc_options_new();
+  let r = proc_capture(b, ref po);
+  if r.status != 0 { die("oidc-fixture: base64 signature failed"); }
+  return signing + "." + b64url_std(text_trim(r.stdout));
+}
+
+fn handle_get(ref conn: HttpsConn, ref socket: file, query: string) {
+  if query == "/.well-known/openid-configuration" {
+    let body = "{\"issuer\":" + json_text(G_ISSUER) +
+      ",\"authorization_endpoint\":" + json_text(G_ISSUER + "/authorize") +
+      ",\"token_endpoint\":" + json_text(G_ISSUER + "/token") +
+      ",\"jwks_uri\":" + json_text(G_ISSUER + "/jwks") +
+      ",\"response_types_supported\":[\"code\"]," +
+      "\"id_token_signing_alg_values_supported\":[\"RS256\"]," +
+      "\"code_challenge_methods_supported\":[\"S256\"]," +
+      "\"grant_types_supported\":[\"authorization_code\"]," +
+      "\"token_endpoint_auth_methods_supported\":[\"client_secret_basic\",\"none\"]}";
+    send_json(ref conn, ref socket, 200, "OK", body);
+    return;
+  }
+  if query == "/jwks" {
+    let k = G_JWK1;
+    if G_ACTIVE == "key2" { k = G_JWK2; }
+    send_json(ref conn, ref socket, 200, "OK", "{\"keys\":[" + k + "]}");
+    return;
+  }
+  if text_starts_with(query, "/control/subject") {
+    let q = "";
+    let p = "";
+    split_path_query(query, ref p, ref q);
+    let subj = query_param(q, "subject");
+    let valid = len(subj) > 0 && len(subj) <= 512;
+    let i = 0;
+    while i < len(subj) {
+      let c = byte_at(subj, i);
+      if c < 33 || c == 127 { valid = false; }
+      i = i + 1;
+    }
+    if !valid { send_json(ref conn, ref socket, 400, "Bad Request", "{\"error\":\"invalid_subject\"}"); return; }
+    G_SUBJECT = subj;
+    send_json(ref conn, ref socket, 200, "OK",
+      "{\"subject\":" + json_text(G_SUBJECT) + ",\"issuer\":" + json_text(G_ISSUER) + "}");
+    return;
+  }
+  if text_starts_with(query, "/authorize") {
+    let q = "";
+    let p = "";
+    split_path_query(query, ref p, ref q);
+    let client_id = query_param(q, "client_id");
+    let redirect_uri = query_param(q, "redirect_uri");
+    let response_type = query_param(q, "response_type");
+    let state_value = query_param(q, "state");
+    let nonce = query_param(q, "nonce");
+    let challenge = query_param(q, "code_challenge");
+    let method = query_param(q, "code_challenge_method");
+    if client_id != G_CLIENT || response_type != "code" || len(redirect_uri) == 0 ||
+       len(state_value) == 0 || len(nonce) == 0 || len(challenge) == 0 || method != "S256" {
+      send_json(ref conn, ref socket, 400, "Bad Request", "{\"error\":\"invalid_request\"}");
+      return;
+    }
+    let subject = query_param(q, "login_hint");
+    if len(subject) == 0 { subject = G_SUBJECT; }
+    let code = nonce + "|" + challenge + "|" + subject;
+    let sep = "?";
+    if text_contains(redirect_uri, "?") { sep = "&"; }
+    let location = redirect_uri + sep + "code=" + url_encode(code) + "&state=" + url_encode(state_value);
+    let resp = "HTTP/1.1 302 Found\r\nLocation: " + location + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let ignored = https_conn_write(ref conn, ref socket, resp, 5000);
+    return;
+  }
+  send_json(ref conn, ref socket, 404, "Not Found", "{\"error\":\"not_found\"}");
+}
+
+fn handle_post(ref conn: HttpsConn, ref socket: file, path: string, body: string) {
+  if path != "/token" {
+    send_json(ref conn, ref socket, 404, "Not Found", "{\"error\":\"not_found\"}");
+    return;
+  }
+  let code = query_param(body, "code");
+  let verifier = query_param(body, "code_verifier");
+  let parts = List[string]();
+  let start = 0;
+  let i = 0;
+  while i <= len(code) {
+    if i == len(code) || byte_at(code, i) == 124 {
+      push(ref parts, code[start .. i]);
+      start = i + 1;
+    }
+    i = i + 1;
+  }
+  if len(parts) < 3 {
+    send_json(ref conn, ref socket, 400, "Bad Request", "{\"error\":\"invalid_grant\"}");
+    return;
+  }
+  let nonce = get(ref parts, 0);
+  let challenge = get(ref parts, 1);
+  let subject = get(ref parts, 2);
+  if b64url_sha256(verifier) != challenge {
+    send_json(ref conn, ref socket, 400, "Bad Request",
+      "{\"error\":\"invalid_grant\",\"error_description\":\"PKCE mismatch\"}");
+    return;
+  }
+  if len(parts) > 3 && get(ref parts, 3) == "rotate" {
+    if G_ACTIVE == "key1" { G_ACTIVE = "key2"; } else { G_ACTIVE = "key1"; }
+  }
+  let token = sign_id_token(subject, nonce);
+  send_json(ref conn, ref socket, 200, "OK",
+    "{\"access_token\":\"fixture-access\",\"token_type\":\"Bearer\",\"id_token\":" +
+    json_text(token) + "}");
+}
+
+fn main() {
+  let a = args();
+  if len(a) < 2 { die("usage: oidc_fixture.sd WORKDIR PORT [CLIENT_ID] [SUBJECT]"); }
+  G_WORK = get(ref a, 0);
+  G_PORT = int(get(ref a, 1));
+  if len(a) > 2 { G_CLIENT = get(ref a, 2); }
+  if len(a) > 3 { G_SUBJECT = get(ref a, 3); }
+  G_ISSUER = "https://localhost:" + str(G_PORT);
+  prepare();
+  let addr = buffer(4);
+  addr[0] = 127;
+  addr[3] = 1;
+  print("oidc-fixture: ready on " + G_ISSUER + " (CA " + G_CA + ")");
+  match net_listen(addr, G_PORT) {
+    Result.Err(error) => { die("oidc-fixture: listen failed: " + error); }
+    Result.Ok(listener) => {
+      while true {
+        match net_accept(listener) {
+          Result.Ok(socket) => {
+            let conn = https_conn_server(ref socket, G_CERT, G_KEY);
+            if !conn.ok {
+              https_conn_close(ref conn);
+              close(socket);
+            } else {
+              let request = https_read_request_with_limits(ref conn, ref socket,
+                65536, 1048576, 5000);
+              if http_request_ok(request) {
+                let path = "";
+                let query = "";
+                split_path_query(request.target, ref path, ref query);
+                if request.method == "GET" {
+                  handle_get(ref conn, ref socket, request.target);
+                } else if request.method == "POST" {
+                  handle_post(ref conn, ref socket, path, request.body);
+                } else {
+                  send_json(ref conn, ref socket, 405, "Method Not Allowed",
+                    "{\"error\":\"method_not_allowed\"}");
+                }
+              } else {
+                send_json(ref conn, ref socket, 400, "Bad Request", "{\"error\":\"bad_request\"}");
+              }
+              https_conn_close(ref conn);
+              close(socket);
+            }
+          }
+          Result.Err(_) => { }
+        }
+      }
+    }
+  }
+}

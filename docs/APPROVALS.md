@@ -20,10 +20,10 @@ release tags or publish releases while the approval/audit gates below are open.
 ## Completed local evidence supporting the remaining operational item
 
 - Install upgrade and LLM-assisted workflow validation are complete locally:
-  `tools/upgrade-llm-check.sh` records `build/upgrade-llm-latest.txt` (release 1
+  `tools/upgrade-llm-check.sd` records `build/upgrade-llm-latest.txt` (release 1
   data + backup, release 2 forward migration, checksum preservation, symlink
   switch, preserved session/demand, new route authorization, diff review,
-  `tools/build.sh`, and `seed_web_test.sd`).
+  `tools/build.sd`, and `seed_web_test.sd`).
 - Runtime/deploy local evidence: `build/load-latest.txt`,
   `build/deploy-validation-latest.txt`, `build/proxy-matrix-latest.txt`,
   `build/pg-concurrency-latest.txt`, and `build/pg-migrations-latest.txt`.

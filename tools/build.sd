@@ -1,0 +1,80 @@
+#!/usr/bin/env seed
+// Build the generated SeedWeb project using config/identity.env conventions.
+import "std.os";
+
+fn find_root() -> string {
+  let dir = cwd();
+  while len(dir) > 0 {
+    if stat(dir + "/seed.toml") == 0 { return dir; }
+    if dir == "/" { return ""; }
+    let i = len(dir) - 1;
+    while i > 0 && byte_at(dir, i) != 47 { i = i - 1; }
+    if i == 0 { dir = "/"; } else { dir = dir[0 .. i]; }
+  }
+  return "";
+}
+
+fn run_checked(args: List[string], name: string) {
+  let rc = process_run(args);
+  if rc != 0 { die("build: " + name + " failed (status " + str(rc) + ")"); }
+}
+
+fn main() {
+  let root = find_root();
+  if len(root) == 0 { die("build: seed.toml not found; run from the project"); }
+  let _cd = chdir(root);
+  let sl = env("SEED_LANG");
+  if len(sl) == 0 {
+    if stat(root + "/../../seed-lang/compiler/seedc.sd") == 0 {
+      sl = root + "/../../seed-lang";
+    } else {
+      sl = "/opt/sandbox/seed-lang";
+    }
+  }
+  let seedc = env("SEEDC");
+  if len(seedc) == 0 { seedc = sl + "/.build/seedc"; }
+  let seeddeps = env("SEEDDEPS");
+  if len(seeddeps) == 0 { seeddeps = sl + "/.build/seeddeps"; }
+  let seedproject = env("SEEDPROJECT");
+  if len(seedproject) == 0 { seedproject = sl + "/.build/seed_project"; }
+  let env_args = List[string]();
+  push(ref env_args, "/usr/bin/env");
+  push(ref env_args, "SEEDC=" + seedc);
+  push(ref env_args, "SEEDDEPS=" + seeddeps);
+  push(ref env_args, seedproject);
+  let a = List[string]();
+  let i = 0;
+  while i < len(env_args) { push(ref a, env_args[i]); i = i + 1; }
+  push(ref a, "pkg"); push(ref a, "verify"); push(ref a, ".");
+  run_checked(a, "pkg verify");
+  a = List[string]();
+  i = 0;
+  while i < len(env_args) { push(ref a, env_args[i]); i = i + 1; }
+  push(ref a, "check"); push(ref a, ".");
+  run_checked(a, "check");
+  a = List[string]();
+  i = 0;
+  while i < len(env_args) { push(ref a, env_args[i]); i = i + 1; }
+  push(ref a, "build"); push(ref a, ".");
+  run_checked(a, "build");
+  let cc = List[string]();
+  push(ref cc, seedc); push(ref cc, "examples/auth_server/bootstrap.sd");
+  push(ref cc, "build/auth-bootstrap");
+  run_checked(cc, "compile auth-bootstrap");
+  cc = List[string]();
+  push(ref cc, seedc); push(ref cc, "examples/auth_server/link_identity.sd");
+  push(ref cc, "build/auth-link-identity");
+  run_checked(cc, "compile auth-link-identity");
+  cc = List[string]();
+  push(ref cc, seedc); push(ref cc, "examples/route_params/main.sd");
+  push(ref cc, "build/route-params");
+  run_checked(cc, "compile route-params");
+  let ch = List[string]();
+  push(ref ch, "/usr/bin/env"); push(ref ch, "chmod"); push(ref ch, "+x");
+  push(ref ch, "build/@PROJECT_NAME@");
+  push(ref ch, "build/auth-bootstrap");
+  push(ref ch, "build/auth-link-identity");
+  push(ref ch, "build/route-params");
+  run_checked(ch, "chmod");
+  print("build: ok");
+}

@@ -1,0 +1,166 @@
+#!/usr/bin/env seed
+// Concurrent PostgreSQL account-status vs session-creation check (replaces
+// tools/pg-concurrency-check.sd).
+
+import "std.os";
+import "support/test_support.sd";
+
+let G_WORK = "";
+let G_PG = "seedweb-concurrency-pg";
+
+fn cleanup() {
+  if len(G_PG) > 0 { ts_podman_rm(G_PG); G_PG = ""; }
+  if len(G_WORK) > 0 {
+    let ignored = ts_rm_rf(G_WORK);
+    G_WORK = "";
+  }
+}
+
+fn fail(msg: string) {
+  print("pg-concurrency: FAIL - " + msg);
+  cleanup();
+  exit(1);
+}
+
+fn digits_only(s: string) -> bool {
+  if len(s) == 0 { return false; }
+  let i = 0;
+  while i < len(s) {
+    if byte_at(s, i) < 48 || byte_at(s, i) > 57 { return false; }
+    i = i + 1;
+  }
+  return true;
+}
+
+fn run_worker(worker: string, mode: string, iter: int, log_path: string,
+    ref out_rc: int) {
+  let a = List[string]();
+  push(ref a, worker);
+  push(ref a, mode);
+  if iter >= 0 { push(ref a, str(iter)); }
+  let no_cwd = "";
+  let no_env = List[string]();
+  let pid = 0;
+  let err = ts_spawn_log(a, "", no_env, log_path, ref pid);
+  if len(err) > 0 {
+    out_rc = 127;
+    return;
+  }
+  out_rc = proc_wait_timeout(pid, 180000);
+  let ignored = no_cwd;
+}
+
+fn main() {
+  let arguments = args();
+  let iter = 300;
+  if len(arguments) > 0 {
+    let raw = get(ref arguments, 0);
+    if !digits_only(raw) { fail("iterations must be 10..5000"); }
+    iter = int(raw);
+  }
+  if iter < 10 || iter > 5000 { fail("iterations must be 10..5000"); }
+  let ws = ts_detect_ws();
+  if len(ws) == 0 { die("run from the Seed workspace"); }
+  let project = ts_detect_project(ws, "seed-web");
+  if len(project) == 0 { die("SeedWeb project root not found"); }
+  let seedc = ts_seedc(ws);
+  let image = ts_pg_image();
+  match fs_temp_dir("seedweb-concurrency-") {
+    Result.Ok(path) => { G_WORK = ts_slash(path); }
+    Result.Err(error) => { fail("cannot create work dir: " + error); }
+  }
+  let work = G_WORK;
+  let build_dir = project + "/build";
+  if !fs_is_dir(build_dir) { let ignored = fs_mkdir(build_dir); }
+  let result_file = build_dir + "/pg-concurrency-latest.txt";
+  if ts_port_in_use(5432) {
+    fail("loopback port 5432 is in use; stop the owning service first");
+  }
+  print("pg-concurrency: starting PostgreSQL container");
+  let start_err = "";
+  if !ts_podman_start_pg(G_PG, image, 5432, ref start_err) { fail(start_err); }
+  if !ts_wait_pg(G_PG, "seed", "seed", 90) {
+    fail("PostgreSQL container did not become ready");
+  }
+  print("pg-concurrency: building worker");
+  let worker = work + "/worker";
+  let compile_err = "";
+  if !ts_compile(seedc,
+      ws + "/seed-libs/web_auth/tests/web_auth_persist_concurrency_test.sd",
+      worker, ref compile_err) {
+    fail("worker build failed: " + compile_err);
+  }
+  let setup_log = work + "/setup.log";
+  let rc = 0;
+  run_worker(worker, "setup", 0 - 1, setup_log, ref rc);
+  let setup_text = ts_read_or(setup_log, "");
+  if rc != 0 {
+    print(setup_text);
+    fail("setup failed (status " + str(rc) + ")");
+  }
+  if !text_contains(setup_text, "setup ok") { fail("setup did not report ok"); }
+  print("pg-concurrency: running " + str(iter) + " toggles and " +
+    str(iter) + " session attempts concurrently");
+  let toggle_log = work + "/toggle.log";
+  let create_log = work + "/create.log";
+  let toggle_args = List[string]();
+  push(ref toggle_args, worker);
+  push(ref toggle_args, "toggle");
+  push(ref toggle_args, str(iter));
+  let create_args = List[string]();
+  push(ref create_args, worker);
+  push(ref create_args, "create");
+  push(ref create_args, str(iter));
+  let no_env = List[string]();
+  let tpid = 0;
+  let cpid = 0;
+  let t_err = ts_spawn_log(toggle_args, "", no_env, toggle_log, ref tpid);
+  if len(t_err) > 0 { fail("toggle worker spawn: " + t_err); }
+  let c_err = ts_spawn_log(create_args, "", no_env, create_log, ref cpid);
+  if len(c_err) > 0 { fail("create worker spawn: " + c_err); }
+  let t_rc = proc_wait_timeout(tpid, 180000);
+  let c_rc = proc_wait_timeout(cpid, 180000);
+  let toggle_text = ts_read_or(toggle_log, "");
+  let create_text = ts_read_or(create_log, "");
+  print(toggle_text);
+  print(create_text);
+  if t_rc != 0 { fail("toggle worker failed (exit " + str(t_rc) + ")"); }
+  if c_rc != 0 { fail("create worker failed (exit " + str(c_rc) + ")"); }
+  if !text_contains(toggle_text, "toggled=" + str(iter)) {
+    fail("toggle worker did not complete all iterations");
+  }
+  let created = ts_field_after(create_text, "created=");
+  let denied = ts_field_after(create_text, "denied=");
+  if created < 0 || denied < 0 { fail("missing create counts"); }
+  if created + denied != iter {
+    fail("create attempts mismatch (" + str(created) + " + " + str(denied) +
+      " != " + str(iter) + ")");
+  }
+  if created < 1 { fail("no session was ever created during the race"); }
+  if denied < 1 { fail("no session creation observed an inactive account"); }
+  let finalize_log = work + "/finalize.log";
+  rc = 0;
+  run_worker(worker, "finalize", 0 - 1, finalize_log, ref rc);
+  let finalize_text = ts_read_or(finalize_log, "");
+  print(finalize_text);
+  if rc != 0 { fail("finalize failed (status " + str(rc) + ")"); }
+  if !text_contains(finalize_text, "active_sessions=0") {
+    fail("final deactivation left active sessions");
+  }
+  let total = ts_field_after(finalize_text, "total_sessions=");
+  if total != created {
+    fail("session accounting mismatch (created=" + str(created) +
+      " total=" + str(total) + ")");
+  }
+  let record = "pg-concurrency " + ts_now_iso() + "\n" +
+    "iterations=" + str(iter) + "\n" +
+    "created=" + str(created) + " denied=" + str(denied) + "\n" +
+    "active_sessions_after_deactivate=0\n" +
+    "total_sessions=" + str(total) + "\n" +
+    "unexpected_errors=0\n" +
+    "result=ok\n";
+  write_file(result_file, record);
+  print(text_trim(record));
+  print("pg-concurrency: ok");
+  cleanup();
+}

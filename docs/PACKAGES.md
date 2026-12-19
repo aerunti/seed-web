@@ -52,7 +52,7 @@ keep it with the application.
 
 For deployments or build environments that should not depend on a sibling
 checkout, vendor the selected packages into the application and commit the
-result together with `seed.lock`. SeedWeb's own `tools/vendor.sh` is the
+result together with `seed.lock`. SeedWeb's own `tools/vendor.sd` is the
 reference implementation: it copies packages from `seed-libs`, preserves
 their licenses, and records source revisions and package digests in
 `VENDORED`. Application teams can use that workflow or vendor the exact
@@ -77,7 +77,7 @@ scaffold:
 - `seed-libs/web_modules_postgres_libpq/examples/migrate_modules.sd`
 
 Versioned offline bundles can be produced and verified with
-`tools/publish-bundle.sh` (see `PUBLISHING.md`): the artifact contains the
+`tools/publish-bundle.sd` (see `PUBLISHING.md`): the artifact contains the
 dependency package closure, `index.json` with versions and digests,
 `checksums.sha256`, migration/publication/benchmark docs, and evidence; a clean
 consumer project is built against the extracted bundle during verification.
@@ -85,6 +85,6 @@ There is no public network package registry or approved stable compatibility
 policy yet — the proposal in `VERSIONING.md` remains under review, and the
 current experimental `0.1.0` bundles are not a stable API promise.
 
-The SeedWeb composite package and `tools/new-project.sh` are conveniences for
+The SeedWeb composite package and `tools/new-project.sd` are conveniences for
 starting an application. Existing applications can use individual
 `seed-libs` packages without adopting that scaffold.

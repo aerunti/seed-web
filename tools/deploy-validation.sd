@@ -1,0 +1,491 @@
+#!/usr/bin/env seed
+// End-to-end validation of the generated SeedWeb deployment path (Phase 0):
+// generates a fresh project with tools/new-project.sd, runs generated
+// build/migrate/auth-bootstrap/auth-server wrappers against a disposable
+// Podman PostgreSQL container, checks health/login, backup+restore, graceful
+// SIGTERM shutdown, and restart against the restored database.
+
+import "std.os";
+import "support/test_support.sd";
+
+let G_HERE = "";
+let G_WS = "";
+let G_SEED_LANG = "";
+let G_SEEDC = "";
+let G_WORK = "";
+let G_PROJECT = "";
+let G_SERVICE_HOME = "";
+let G_RESULT = "";
+let G_PG = "seedweb-deploy-pg";
+let G_APP_PID = 0;
+let G_PGPASS = "";
+let G_PASSWORD = "deploy-validation-pass";
+
+fn cleanup() {
+  if G_APP_PID > 0 {
+    let ignored = proc_kill(G_APP_PID, 9);
+    let ignored_wait = proc_wait_timeout(G_APP_PID, 500);
+    G_APP_PID = 0;
+  }
+  ts_podman_rm(G_PG);
+  if len(G_WORK) > 0 {
+    let ignored = ts_rm_rf(G_WORK);
+    G_WORK = "";
+  }
+}
+
+fn fail(msg: string) {
+  print("deploy-validation: FAIL - " + msg);
+  cleanup();
+  exit(1);
+}
+
+fn env_argv(pairs: List[string], args: List[string]) -> List[string] {
+  let a = List[string]();
+  push(ref a, "/usr/bin/env");
+  let i = 0;
+  while i < len(pairs) { push(ref a, get(ref pairs, i)); i = i + 1; }
+  i = 0;
+  while i < len(args) { push(ref a, get(ref args, i)); i = i + 1; }
+  return a;
+}
+
+fn run_capture(args: List[string], cwd: string, ref out: string,
+    ref err: string, ref status: int) {
+  let o = proc_options_new();
+  o.cwd = cwd;
+  let r = proc_capture(args, ref o);
+  out = r.stdout;
+  err = r.stderr;
+  status = r.status;
+}
+
+fn run_logged(args: List[string], cwd: string, env_pairs: List[string],
+    log_path: string, ref out_status: int) {
+  let o = proc_spawn_options_new();
+  o.cwd = cwd;
+  o.stdout = log_path;
+  o.stderr = log_path;
+  let i = 0;
+  while i < len(env_pairs) {
+    push(ref o.env, get(ref env_pairs, i));
+    i = i + 1;
+  }
+  let full = env_argv(env_pairs, args);
+  let pid = 0;
+  match proc_spawn(full, ref o) {
+    Result.Ok(p) => { pid = p; }
+    Result.Err(error) => { out_status = 127; return; }
+  }
+  out_status = proc_wait_timeout(pid, 180000);
+}
+
+fn base_env() -> List[string] {
+  let e = List[string]();
+  push(ref e, "SEED_LANG=" + G_SEED_LANG);
+  push(ref e, "SEED_ROOT=" + G_SEED_LANG);
+  push(ref e, "SEEDC=" + G_SEEDC);
+  return e;
+}
+
+fn curl_code(url: string, max_time: string, ref out_code: string) {
+  let a = List[string]();
+  push(ref a, "curl"); push(ref a, "-s"); push(ref a, "-o");
+  push(ref a, "/dev/null"); push(ref a, "-w"); push(ref a, "%{http_code}");
+  push(ref a, "--max-time"); push(ref a, max_time); push(ref a, url);
+  let out = ""; let err = ""; let status = 0;
+  run_capture(a, "", ref out, ref err, ref status);
+  out_code = text_trim(out);
+}
+
+fn wait_http(url: string, attempts: int) -> bool {
+  let i = 0;
+  while i < attempts {
+    let a = List[string]();
+    push(ref a, "curl"); push(ref a, "-s"); push(ref a, "-o");
+    push(ref a, "/dev/null"); push(ref a, "--max-time"); push(ref a, "2");
+    push(ref a, url);
+    if ts_run_status(a) == 0 { return true; }
+    sleep_ms(250);
+    i = i + 1;
+  }
+  return false;
+}
+
+fn podman_psql(db: string, sql: string, ref out: string) {
+  let a = List[string]();
+  push(ref a, "podman"); push(ref a, "exec"); push(ref a, G_PG);
+  push(ref a, "psql"); push(ref a, "-U"); push(ref a, "seed");
+  push(ref a, "-d"); push(ref a, db); push(ref a, "-tAc"); push(ref a, sql);
+  let err = ""; let status = 0;
+  run_capture(a, "", ref out, ref err, ref status);
+  out = text_trim(out);
+}
+
+fn replace_span(text: string, from: string, to: string, ref changed: bool) -> string {
+  let out = Buf();
+  let i = 0;
+  let done = false;
+  while i < len(text) {
+    if !done && i + len(from) <= len(text) && text[i .. i + len(from)] == from {
+      let j = 0;
+      while j < len(to) { append_u8(ref out, byte_at(to, j)); j = j + 1; }
+      i = i + len(from);
+      done = true;
+      changed = true;
+    } else {
+      append_u8(ref out, byte_at(text, i));
+      i = i + 1;
+    }
+  }
+  return str(bytes(out));
+}
+
+fn spawn_auth_server(env_pairs: List[string], log_path: string, ref out_pid: int) -> string {
+  let a = List[string]();
+  push(ref a, G_WORK + "/auth-server");
+  let o = proc_spawn_options_new();
+  o.cwd = G_PROJECT;
+  o.stdout = log_path;
+  o.stderr = log_path;
+  let i = 0;
+  while i < len(env_pairs) {
+    push(ref o.env, get(ref env_pairs, i));
+    i = i + 1;
+  }
+  match proc_spawn(a, ref o) {
+    Result.Ok(pid) => { out_pid = pid; return ""; }
+    Result.Err(error) => { return error; }
+  }
+  return "";
+}
+
+fn start_app(label: string, port: int, log_path: string) {
+  let env_pairs = base_env();
+  push(ref env_pairs, "PGPASSFILE=" + G_PGPASS);
+  let attempt = 0;
+  while attempt < 75 {
+    let pid = 0;
+    let err = spawn_auth_server(env_pairs, log_path, ref pid);
+    if len(err) > 0 { fail(label + " auth server spawn: " + err); }
+    G_APP_PID = pid;
+    sleep_ms(400);
+    if !proc_alive(G_APP_PID) {
+      let ignored = proc_wait_timeout(G_APP_PID, 1000);
+      G_APP_PID = 0;
+      sleep_ms(1000);
+      attempt = attempt + 1;
+      continue;
+    }
+    let live = false;
+    let i = 0;
+    while i < 20 {
+      let code = "";
+      curl_code("http://127.0.0.1:" + str(port) + "/health/live", "2", ref code);
+      if code == "200" { live = true; i = 20; }
+      else { sleep_ms(250); i = i + 1; }
+    }
+    if live { return; }
+    let ignored_kill = proc_kill(G_APP_PID, 9);
+    let ignored_wait = proc_wait_timeout(G_APP_PID, 1000);
+    G_APP_PID = 0;
+    sleep_ms(500);
+    attempt = attempt + 1;
+  }
+  let tail = ts_read_or(log_path, "");
+  if len(tail) > 4000 { tail = tail[len(tail) - 4000 .. len(tail)]; }
+  print(tail);
+  fail(label + " auth server did not become live");
+}
+
+fn stop_app(label: string, log_path: string) {
+  let ignored = proc_kill(G_APP_PID, 15);
+  let rc = proc_wait_timeout(G_APP_PID, 20000);
+  if rc == 0 - 2 {
+    fail(label + " auth server did not stop after SIGTERM");
+  }
+  G_APP_PID = 0;
+  if rc != 0 {
+    fail(label + " auth server exited with " + str(rc) + " after SIGTERM");
+  }
+  let log = ts_read_or(log_path, "");
+  if !text_contains(log, "stopped cleanly") {
+    print(log);
+    fail(label + " auth server did not report a clean stop");
+  }
+}
+
+fn podman_step(args: List[string], label: string) {
+  let out = ""; let err = ""; let status = 0;
+  run_capture(args, "", ref out, ref err, ref status);
+  if status != 0 { fail(label + ": " + out + err); }
+}
+
+fn main() {
+  G_HERE = ts_detect_project(ts_detect_ws(), "seed-web");
+  G_WS = ts_detect_ws();
+  if len(G_WS) == 0 || len(G_HERE) == 0 { die("run from the Seed workspace"); }
+  G_SEED_LANG = ts_slash(env("SEED_LANG"));
+  if len(G_SEED_LANG) == 0 { G_SEED_LANG = G_WS + "/seed-lang"; }
+  G_SEEDC = ts_seedc(G_WS);
+  let image = ts_pg_image();
+  if ts_port_in_use(5432) { fail("loopback port 5432 is in use; stop the owning service first"); }
+  if ts_port_in_use(8081) { fail("loopback port 8081 is in use; stop the owning service first"); }
+  if ts_port_in_use(8082) { fail("loopback port 8082 is in use; stop the owning service first"); }
+  let build_dir = G_HERE + "/build";
+  if !fs_is_dir(build_dir) { let ignored = fs_mkdir(build_dir); }
+  G_RESULT = build_dir + "/deploy-validation-latest.txt";
+  match fs_temp_dir("seedweb-deploy-") {
+    Result.Ok(path) => { G_WORK = ts_slash(path); }
+    Result.Err(error) => { fail("cannot create work dir: " + error); }
+  }
+  G_PROJECT = G_WORK + "/project";
+  G_SERVICE_HOME = G_WORK + "/service-home";
+  G_PGPASS = G_SERVICE_HOME + "/.pgpass";
+
+  print("deploy-validation: starting disposable PostgreSQL");
+  let start_err = "";
+  if !ts_podman_start_pg(G_PG, image, 5432, ref start_err) { fail(start_err); }
+  if !ts_wait_pg(G_PG, "seed", "seed", 90) {
+    fail("PostgreSQL container did not become ready");
+  }
+
+  print("deploy-validation: generating clean project");
+  let env_pairs = base_env();
+  let new_log = G_WORK + "/new-project.log";
+  let new_args = List[string]();
+  push(ref new_args, G_HERE + "/tools/new-project.sd");
+  push(ref new_args, G_PROJECT);
+  push(ref new_args, "deploy_demo");
+  let new_status = 0;
+  run_logged(new_args, G_HERE, env_pairs, new_log, ref new_status);
+  if new_status != 0 {
+    print(ts_read_or(new_log, ""));
+    fail("new-project.sd failed");
+  }
+  if stat(G_PROJECT + "/tools/build.sd") != 0 { fail("generated tools/build.sd missing"); }
+  if !file_exists(G_PROJECT + "/deploy/proxy/usher.conf") {
+    fail("generated proxy configs missing");
+  }
+
+  print("deploy-validation: running tools/build.sd");
+  let build_log = G_WORK + "/build.log";
+  let build_args = List[string]();
+  push(ref build_args, G_PROJECT + "/tools/build.sd");
+  let build_status = 0;
+  run_logged(build_args, G_PROJECT, env_pairs, build_log, ref build_status);
+  if build_status != 0 {
+    print(ts_read_or(build_log, ""));
+    fail("generated tools/build.sd failed");
+  }
+  let bins = List[string]();
+  push(ref bins, "build/deploy_demo");
+  push(ref bins, "build/auth-bootstrap");
+  push(ref bins, "build/auth-link-identity");
+  push(ref bins, "build/route-params");
+  let bi = 0;
+  while bi < len(bins) {
+    let bin = G_PROJECT + "/" + get(ref bins, bi);
+    if stat(bin) != 0 { fail("build did not produce executable " + get(ref bins, bi)); }
+    bi = bi + 1;
+  }
+
+  let _mk = mkdir_p(G_SERVICE_HOME);
+  let chp = List[string]();
+  push(ref chp, "chmod"); push(ref chp, "700"); push(ref chp, G_SERVICE_HOME);
+  let po = ""; let pe = ""; let ps = 0;
+  run_capture(chp, "", ref po, ref pe, ref ps);
+  write_file(G_PGPASS,
+    "127.0.0.1:5432:seed:seed:seed\n127.0.0.1:5432:seed_recovery:seed:seed\n");
+  chp = List[string]();
+  push(ref chp, "chmod"); push(ref chp, "600"); push(ref chp, G_PGPASS);
+  run_capture(chp, "", ref po, ref pe, ref ps);
+
+  let ident = G_PROJECT + "/config/identity.env";
+  let changed = false;
+  let text = replace_span(read_file(ident), "PG_DATABASE=seedweb", "PG_DATABASE=seed", ref changed);
+  text = replace_span(text, "PG_USER=seedweb_app", "PG_USER=seed", ref changed);
+  write_file(ident, text);
+  if !text_contains(read_file(ident), "PG_DATABASE=seed\n") ||
+     !text_contains(read_file(ident), "PG_USER=seed\n") {
+    fail("identity.env override failed");
+  }
+
+  let pg_env = base_env();
+  push(ref pg_env, "PGPASSFILE=" + G_PGPASS);
+
+  print("deploy-validation: running tools/migrate.sd");
+  let mig_log = G_WORK + "/migrate.log";
+  let margs = List[string]();
+  push(ref margs, G_PROJECT + "/tools/migrate.sd");
+  let mstatus = 0;
+  run_logged(margs, G_PROJECT, pg_env, mig_log, ref mstatus);
+  if mstatus != 0 {
+    print(ts_read_or(mig_log, ""));
+    fail("generated tools/migrate.sd failed");
+  }
+  if !text_contains(ts_read_or(mig_log, ""), "SeedWeb migrations applied") {
+    print(ts_read_or(mig_log, ""));
+    fail("migrate.sd did not apply schemas");
+  }
+  let tables_text = "";
+  podman_psql("seed",
+    "select count(*) from information_schema.tables where table_schema='public'",
+    ref tables_text);
+  let tables = 0;
+  if len(tables_text) > 0 { tables = int(tables_text); }
+  if tables < 3 { fail("migrations did not create expected tables (" + tables_text + ")"); }
+
+  print("deploy-validation: running tools/auth-bootstrap.sd");
+  let pass_path = G_WORK + "/password.txt";
+  write_file(pass_path, G_PASSWORD);
+  let boot_log = G_WORK + "/bootstrap.log";
+  let boot_args = List[string]();
+  push(ref boot_args, G_PROJECT + "/tools/auth-bootstrap.sd");
+  push(ref boot_args, "admin@example.test");
+  push(ref boot_args, "Admin");
+  let so = proc_spawn_options_new();
+  so.cwd = G_PROJECT;
+  so.stdin = pass_path;
+  so.stdout = boot_log;
+  so.stderr = boot_log;
+  let pi = 0;
+  while pi < len(pg_env) { push(ref so.env, get(ref pg_env, pi)); pi = pi + 1; }
+  let boot_pid = 0;
+  match proc_spawn(env_argv(pg_env, boot_args), ref so) {
+    Result.Ok(p) => { boot_pid = p; }
+    Result.Err(error) => { fail("auth-bootstrap spawn: " + error); }
+  }
+  let boot_rc = proc_wait_timeout(boot_pid, 60000);
+  if boot_rc != 0 {
+    print(ts_read_or(boot_log, ""));
+    fail("generated auth-bootstrap.sd failed");
+  }
+  if !text_contains(ts_read_or(boot_log, ""), "created account admin@example.test") {
+    print(ts_read_or(boot_log, ""));
+    fail("bootstrap account not reported");
+  }
+  let boot_email = "";
+  podman_psql("seed", "select email from seedweb_users where email = 'admin@example.test'", ref boot_email);
+  if boot_email != "admin@example.test" {
+    fail("bootstrap user missing from PostgreSQL (" + boot_email + ")");
+  }
+
+  print("deploy-validation: compiling generated tools/auth-server.sd");
+  let server_bin = G_WORK + "/auth-server";
+  let sc_args = List[string]();
+  push(ref sc_args, G_SEEDC);
+  push(ref sc_args, "tools/auth-server.sd");
+  push(ref sc_args, server_bin);
+  let sc_out = ""; let sc_err = ""; let sc_status = 0;
+  run_capture(sc_args, G_PROJECT, ref sc_out, ref sc_err, ref sc_status);
+  if sc_status != 0 { fail("auth-server wrapper build failed: " + sc_out + sc_err); }
+  let cha = List[string]();
+  push(ref cha, "chmod"); push(ref cha, "+x"); push(ref cha, server_bin);
+  let c_out = ""; let c_err = ""; let c_status = 0;
+  run_capture(cha, "", ref c_out, ref c_err, ref c_status);
+  if c_status != 0 { fail("chmod auth-server failed: " + c_err); }
+
+  print("deploy-validation: starting compiled tools/auth-server.sd wrapper");
+  let primary_log = G_WORK + "/server-primary.log";
+  start_app("primary", 8081, primary_log);
+  let live = ""; let ready = ""; let login = "";
+  curl_code("http://127.0.0.1:8081/health/live", "10", ref live);
+  curl_code("http://127.0.0.1:8081/health/ready", "10", ref ready);
+  curl_code("http://127.0.0.1:8081/login", "10", ref login);
+  if live != "200" { fail("primary /health/live returned " + live); }
+  if ready != "200" { fail("primary /health/ready returned " + ready); }
+  if login != "200" { fail("primary /login returned " + login); }
+  print("deploy-validation: primary live=" + live + " ready=" + ready + " login=" + login);
+
+  print("deploy-validation: backup and restore drill");
+  let pg = List[string]();
+  push(ref pg, "podman"); push(ref pg, "exec"); push(ref pg, G_PG);
+  let dump_cmd = List[string]();
+  let i = 0;
+  while i < len(pg) { push(ref dump_cmd, get(ref pg, i)); i = i + 1; }
+  push(ref dump_cmd, "pg_dump"); push(ref dump_cmd, "-U"); push(ref dump_cmd, "seed");
+  push(ref dump_cmd, "-d"); push(ref dump_cmd, "seed");
+  push(ref dump_cmd, "-Fc"); push(ref dump_cmd, "-f");
+  push(ref dump_cmd, "/tmp/deploy-validation.dump");
+  podman_step(dump_cmd, "pg_dump failed");
+  let mkdb = List[string]();
+  i = 0;
+  while i < len(pg) { push(ref mkdb, get(ref pg, i)); i = i + 1; }
+  push(ref mkdb, "psql"); push(ref mkdb, "-U"); push(ref mkdb, "seed");
+  push(ref mkdb, "-d"); push(ref mkdb, "postgres");
+  push(ref mkdb, "-q"); push(ref mkdb, "-c");
+  push(ref mkdb, "create database seed_recovery");
+  podman_step(mkdb, "could not create recovery database");
+  let restore = List[string]();
+  i = 0;
+  while i < len(pg) { push(ref restore, get(ref pg, i)); i = i + 1; }
+  push(ref restore, "pg_restore"); push(ref restore, "-U"); push(ref restore, "seed");
+  push(ref restore, "-d"); push(ref restore, "seed_recovery");
+  push(ref restore, "--no-owner"); push(ref restore, "/tmp/deploy-validation.dump");
+  podman_step(restore, "pg_restore failed");
+  let orig_users = ""; let rec_users = "";
+  let orig_ledger = ""; let rec_ledger = ""; let rec_email = "";
+  podman_psql("seed", "select count(*) from seedweb_users", ref orig_users);
+  podman_psql("seed_recovery", "select count(*) from seedweb_users", ref rec_users);
+  podman_psql("seed", "select count(*) from seed_migrations", ref orig_ledger);
+  podman_psql("seed_recovery", "select count(*) from seed_migrations", ref rec_ledger);
+  podman_psql("seed_recovery",
+    "select email from seedweb_users where email = 'admin@example.test'", ref rec_email);
+  if orig_users != rec_users || int(orig_users) < 1 {
+    fail("restored user count mismatch (" + orig_users + " vs " + rec_users + ")");
+  }
+  if orig_ledger != rec_ledger || int(orig_ledger) < 1 {
+    fail("restored migration ledger mismatch (" + orig_ledger + " vs " + rec_ledger + ")");
+  }
+  if rec_email != "admin@example.test" {
+    fail("restored account email mismatch (" + rec_email + ")");
+  }
+
+  print("deploy-validation: graceful SIGTERM shutdown");
+  stop_app("primary", primary_log);
+
+  let changed2 = false;
+  let text2 = replace_span(read_file(ident), "PG_DATABASE=seed", "PG_DATABASE=seed_recovery", ref changed2);
+  text2 = replace_span(text2, "HTTP_PORT=8081", "HTTP_PORT=8082", ref changed2);
+  write_file(ident, text2);
+  if !text_contains(read_file(ident), "PG_DATABASE=seed_recovery\n") {
+    fail("recovery identity.env override failed");
+  }
+
+  print("deploy-validation: starting server against restored database");
+  let recovery_log = G_WORK + "/server-recovery.log";
+  start_app("recovery", 8082, recovery_log);
+  let rec_live = ""; let rec_ready = ""; let rec_login = "";
+  curl_code("http://127.0.0.1:8082/health/live", "10", ref rec_live);
+  curl_code("http://127.0.0.1:8082/health/ready", "10", ref rec_ready);
+  curl_code("http://127.0.0.1:8082/login", "10", ref rec_login);
+  if rec_live != "200" { fail("recovery /health/live returned " + rec_live); }
+  if rec_ready != "200" { fail("recovery /health/ready returned " + rec_ready); }
+  if rec_login != "200" { fail("recovery /login returned " + rec_login); }
+  print("deploy-validation: recovery live=" + rec_live + " ready=" + rec_ready + " login=" + rec_login);
+  stop_app("recovery", recovery_log);
+
+  let record = "deploy-validation " + ts_now_iso() + "\n" +
+    "generator=new-project.sd deploy_demo\n" +
+    "build=tools/build.sd ok\n" +
+    "migrate=tools/migrate.sd tables=" + str(tables) + "\n" +
+    "bootstrap=tools/auth-bootstrap.sd email=" + boot_email + "\n" +
+    "primary=live:" + live + " ready:" + ready + " login:" + login + " shutdown:clean\n" +
+    "backup=pg_dump pg_restore users=" + rec_users + " ledger=" + rec_ledger +
+    " email=" + rec_email + "\n" +
+    "recovery=live:" + rec_live + " ready:" + rec_ready + " login:" + rec_login +
+    " shutdown:clean\n";
+  write_file(G_RESULT, record);
+  print(text_trim(record));
+  cleanup();
+  print("deploy-validation: ok (recorded in " + G_RESULT + ")");
+}
+
+fn mkdir_p(path: string) -> int {
+  if len(path) == 0 || fs_is_dir(path) { return 0; }
+  if file_exists(path) { return 0; }
+  let parent = ts_parent(path);
+  if len(parent) > 0 && parent != path { let ignored = mkdir_p(parent); }
+  return fs_mkdir(path);
+}

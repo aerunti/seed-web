@@ -73,5 +73,5 @@ with an explicit unsupported-backend error rather than silently degrading.
 insert/select, transaction rollback, migration apply/reapply/tamper)
 against SQLite `:memory:` always, and against MySQL/PostgreSQL when a
 server answers on the standard loopback ports with user/database
-`seed`/`seed`. SeedWeb's `tools/db-integration.sh` runs the suite against
+`seed`/`seed`. SeedWeb's `tools/db-integration.sd` runs the suite against
 disposable Podman containers for all three backends.

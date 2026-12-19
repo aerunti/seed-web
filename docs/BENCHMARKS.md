@@ -82,7 +82,7 @@ artifacts: `../../seed-bench/devtime/runs/2026-12-16-seedweb-skill/`.
 
 ## Framework load — direct loopback
 
-Command: `bash tools/load-test.sh` (8 clients × 400 requests, reference auth
+Command: `seed tools/load-test.sd` (8 clients × 400 requests, reference auth
 server on PostgreSQL in Podman). Last run: 2026-12-16 (refreshed after listener refactor).
 
 | Metric | Value |
@@ -98,7 +98,7 @@ Gates: p95 ≤ 50 ms, peak RSS ≤ 512 MiB, errors ≤ 1%. Raw evidence:
 
 ## Reverse-proxy matrix
 
-Command: `bash tools/proxy-suite.sh all` (auth server + PostgreSQL in Podman;
+Command: `seed tools/proxy-suite.sd all` (auth server + PostgreSQL in Podman;
 health, login/CSRF with Secure cookies and logout, IPv6 client login via `::1`,
 oversized header/body limits, reload with an in-flight partial request, TLS
 load, backend-down/recovery reload through each proxy, and an edge->inner nginx
@@ -122,40 +122,40 @@ dead backend returns 502/503/502/502 and recovers to 200 after reload; chain
 
 ## Database contract, OIDC, and backup matrix
 
-Command: `bash tools/db-integration.sh all` (SQLite embedded, PostgreSQL and
+Command: `seed tools/db-integration.sd all` (SQLite embedded, PostgreSQL and
 MySQL/MariaDB in disposable rootless Podman containers; driver suites,
 `persist` contract including pool/prepared path, `web_auth_persist`,
 `web_modules_persist`, and end-to-end OIDC against the local HTTPS provider
 fixture). Status: **ok across SQLite, PostgreSQL, and MySQL**. Backup/restore
-drill `bash tools/db-backup-drill.sh all` (dump, restore, exact content, tamper
+drill `seed tools/db-backup-drill.sd all` (dump, restore, exact content, tamper
 detection) is **ok** on all three. Raw records are recreated by those commands
 and summarized in `docs/ROADMAP.md` and `docs/CHANGELOG.md`.
 
 ## OIDC/SSO through the real auth server and proxy matrix
 
-Command: `bash tools/oidc-proxy-check.sh` (local HTTPS OIDC fixture with PKCE,
+Command: `seed tools/oidc-proxy-check.sd` (local HTTPS OIDC fixture with PKCE,
 state/nonce and authorization-code endpoint; fresh auth server per proxy).
 Last run: 2026-12-16 — for nginx, usher, Apache httpd, and Caddy:
 `oidc_start=302 authorize=302 callback=303 home=200 replay=400`; the callback
 sets a Secure session cookie and replaying its state is refused. Raw evidence:
 `build/oidc-proxy-latest.txt`. Generated-starter OIDC check
-(`bash tools/generated-oidc-check.sh`): linked 302/302/303/200 with Secure
+(`seed tools/generated-oidc-check.sd`): linked 302/302/303/200 with Secure
 cookie, replay 400, unlinked 403 with no session; raw evidence
 `build/generated-oidc-latest.txt`. Concurrent JWKS refresh-claim check
-(`bash tools/pg-jwks-concurrency-check.sh 8`): fresh/cooldown/post-cooldown/
+(`seed tools/pg-jwks-concurrency-check.sd 8`): fresh/cooldown/post-cooldown/
 recooldown claim waves won 1/0/1/0; rotated-kid calls failed closed 8/8
 inside cooldown; after cooldown one winner claimed at 3060 and stored key2
 while 7 concurrent stale callers stayed fail-closed; expired cache with the
 provider down returned rc=0; raw evidence
 `build/jwks-concurrency-latest.txt`. Direct loopback listener check
-(`bash tools/ipv6-listener-check.sh`): IPv6-only `listen_addr=[::1]:18296`,
+(`seed tools/ipv6-listener-check.sd`): IPv6-only `listen_addr=[::1]:18296`,
 peer `::1`, no-XFF 503, forwarded login 303, home 200, IPv4 closed; `dual`
 bound `127.0.0.1:18296,[::1]:18296` with IPv4 login 303/200 and IPv6 login
 303/200; raw evidence `build/ipv6-listener-latest.txt`.
 
 ## HTTP hardening: limits, slow client, large streamed response
 
-Command: `bash tools/http-hardening-check.sh` (auth server with non-default
+Command: `seed tools/http-hardening-check.sd` (auth server with non-default
 4096 B header, 2048 B body, 600 ms read, 5000 ms write limits). Last run:
 2026-12-16 — invalid limits refused; oversized header/body rejected with 400;
 slow client closed after 600 ms; authenticated streamed `/demandas/export`
@@ -165,7 +165,7 @@ returned 1,505,505 bytes / 301 lines with `Transfer-Encoding: chunked`, no
 
 ## PostgreSQL migration ledger verification
 
-Command: `bash tools/pg-migrations-check.sh` (disposable Podman PostgreSQL,
+Command: `seed tools/pg-migrations-check.sd` (disposable Podman PostgreSQL,
 both wire and libpq drivers). Last run: 2026-12-16 — old ledgers without the
 checksum column upgraded in place preserving legacy rows and accepted a
 follow-up migration; tampered applied SQL was rejected on both drivers;
@@ -175,7 +175,7 @@ failing migrations rolled back DDL and ledger rows (`to_regclass` NULL,
 
 ## PostgreSQL account status × session creation concurrency
 
-Command: `bash tools/pg-concurrency-check.sh 300` (two parallel Seed processes
+Command: `seed tools/pg-concurrency-check.sd 300` (two parallel Seed processes
 against Podman PostgreSQL; one flips the account deactivate/reactivate, the
 other attempts session creation). Last run: 2026-12-16 — `toggled=300`,
 `created=27`, `denied=273`, `active_sessions=0` after final deactivation,
@@ -184,7 +184,7 @@ other attempts session creation). Last run: 2026-12-16 — `toggled=300`,
 
 ## Install upgrade and LLM-assisted change workflow
 
-Command: `bash tools/upgrade-llm-check.sh` (disposable Podman PostgreSQL,
+Command: `seed tools/upgrade-llm-check.sd` (disposable Podman PostgreSQL,
 two generated project releases, and a small application change validated per
 `docs/LLM_WORKFLOW.md`). Last run: 2026-12-16 — release 1 created user/demand
 data and backed up with `pg_dump` (19,968 bytes); release 2 added forward
@@ -193,14 +193,14 @@ migration `demand-priority`, preserved the version 1 checksum and data
 kept the old session cookie valid (200), served summary as guest 401 then
 signed-in `{"count":1}` / `{"count":2}`, and shut down cleanly. Diff review
 covered only `src/main.sd` and `src/modules/demands.sd` with no secrets,
-binaries, or vendored edits; `tools/build.sh` and `seed_web_test.sd`
+binaries, or vendored edits; `tools/build.sd` and `seed_web_test.sd`
 check/compile/run passed. Human diff acceptance remains required. Raw
 evidence: `build/upgrade-llm-latest.txt`.
 
 ## Generated deployment path
 
-Command: `bash tools/deploy-validation.sh` (clean `new-project.sh` project,
-`build.sh`, `migrate.sh`, `auth-bootstrap.sh`, `auth-server.sh`,
+Command: `seed tools/deploy-validation.sd` (clean `new-project.sd` project,
+`build.sd`, `migrate.sd`, `auth-bootstrap.sd`, `auth-server.sd`,
 health/readiness/login, SIGTERM shutdown, PostgreSQL `pg_dump`/`pg_restore`
 recovery database, and restart against the restored database). Last run:
 2026-12-16 — primary and recovery routes 200, recovery preserved 1 account and
@@ -213,6 +213,6 @@ recovery database, and restart against the restored database). Last run:
    `SEED_ROOT`/`SEED_LANG` pointing at the release toolchain.
 2. Confirm the gates pass and refresh `build/*-latest.txt` plus the devtime
    record.
-3. Run `bash tools/publish-bundle.sh <version> <out-dir>`; the bundle copies the
+3. Run `seed tools/publish-bundle.sd <version> <out-dir>`; the bundle copies the
    docs, raw evidence, and a structured `benchmarks.json`, and verifies a fresh
    consumer project against the produced artifact.

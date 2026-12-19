@@ -1,0 +1,35 @@
+#!/usr/bin/env seed
+// Template for generated projects (tools/new-project.sd): imports the
+// generated src/server.sd and starts the server using config/identity.env.
+import "support/identity_config.sd";
+import "../src/server.sd";
+import "std.os";
+
+fn main() {
+  let root = identity_find_root();
+  if len(root) == 0 { die("auth-server: seed.toml not found"); }
+  let cfg = ic_default();
+  let err = "";
+  if !identity_load_config(root + "/config/identity.env", ref cfg, ref err) {
+    die(err);
+  }
+  let bin = root + "/build/@PROJECT_NAME@";
+  if stat(bin) != 0 {
+    die("auth-server: build is missing; run tools/build.sd");
+  }
+  let oidc = cfg.oidc_config_file;
+  if len(oidc) > 0 && byte_at(oidc, 0) != 47 { oidc = root + "/" + oidc; }
+  let _cd = chdir(root);
+  let cmd = List[string]();
+  push(ref cmd, str(cfg.http_port));
+  push(ref cmd, identity_pg_conninfo(cfg));
+  push(ref cmd, cfg.cookie_secure);
+  push(ref cmd, cfg.trusted_proxies);
+  push(ref cmd, oidc);
+  push(ref cmd, str(cfg.http_max_header_bytes));
+  push(ref cmd, str(cfg.http_max_body_bytes));
+  push(ref cmd, str(cfg.http_request_timeout_ms));
+  push(ref cmd, str(cfg.http_write_timeout_ms));
+  push(ref cmd, cfg.http_listen_ipv6);
+  auth_server_entry(cmd);
+}

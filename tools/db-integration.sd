@@ -1,0 +1,297 @@
+#!/usr/bin/env seed
+// Multi-database integration harness for SeedWeb (replaces tools/db-integration.sd).
+// Usage: db-integration [sqlite|postgres|mysql|all]
+
+import "std.os";
+import "support/test_support.sd";
+
+let G_WORK = "";
+let G_OIDC_WORK = "";
+let G_FIXTURE_PID = 0;
+let G_PG = "";
+let G_MY = "";
+let G_PG_IMAGE = "";
+let G_MY_IMAGE = "";
+let G_PROJECT = "";
+let G_SEEDC = "";
+let G_WS = "";
+
+fn cleanup() {
+  if G_FIXTURE_PID > 0 {
+    let ignored = proc_kill(G_FIXTURE_PID, 9);
+    let ignored_wait = proc_wait_timeout(G_FIXTURE_PID, 500);
+    G_FIXTURE_PID = 0;
+  }
+  if len(G_PG) > 0 { ts_podman_rm(G_PG); }
+  if len(G_MY) > 0 { ts_podman_rm(G_MY); }
+  if len(G_WORK) > 0 {
+    let ignored = ts_rm_rf(G_WORK);
+    G_WORK = "";
+  }
+  if len(G_OIDC_WORK) > 0 {
+    let ignored = ts_rm_rf(G_OIDC_WORK);
+    G_OIDC_WORK = "";
+  }
+}
+
+fn fail(msg: string) {
+  print("db-integration: " + msg);
+  cleanup();
+  exit(1);
+}
+
+fn mkdir_p(path: string) {
+  if len(path) == 0 || fs_is_dir(path) { return; }
+  let i = 0;
+  let start = 0;
+  while i <= len(path) {
+    if i == len(path) || byte_at(path, i) == 47 {
+      if i > start {
+        let part = path[0 .. i];
+        if !fs_is_dir(part) { let ignored = fs_mkdir(part); }
+      }
+      start = i + 1;
+    }
+    i = i + 1;
+  }
+}
+
+fn run_built(args: List[string], env_pairs: List[string], label: string,
+    timeout_ms: int) {
+  let o = proc_spawn_options_new();
+  push(ref o.env, "SEED_ROOT=" + G_WS + "/seed-lang");
+  let i = 0;
+  while i < len(env_pairs) {
+    push(ref o.env, get(ref env_pairs, i));
+    i = i + 1;
+  }
+  match proc_spawn(args, ref o) {
+    Result.Ok(pid) => {
+      let rc = proc_wait_timeout(pid, timeout_ms);
+      if rc != 0 { fail(label + " failed (status " + str(rc) + ")"); }
+    }
+    Result.Err(error) => { fail(label + ": " + error); }
+  }
+}
+
+fn build_run(name: string, src: string) {
+  print("== " + name + ": building " + src);
+  let bin = G_WORK + "/" + name;
+  let err = "";
+  if !ts_compile(G_SEEDC, src, bin, ref err) { fail(err); }
+  print("== " + name + ": running");
+  let a = List[string]();
+  push(ref a, bin);
+  let no_env = List[string]();
+  run_built(a, no_env, name, 180000);
+  print("== " + name + ": ok");
+}
+
+fn run_oidc_e2e() {
+  print("== oidc e2e: running");
+  let a = List[string]();
+  push(ref a, G_WORK + "/oidc-e2e");
+  push(ref a, "https://localhost:18470");
+  push(ref a, "web-app");
+  push(ref a, "web-secret");
+  let env = List[string]();
+  push(ref env, "SSL_CERT_FILE=" + G_OIDC_WORK + "/fixture/ca.pem");
+  run_built(a, env, "oidc e2e", 180000);
+  print("== oidc e2e: ok");
+}
+
+fn run_sqlite() {
+  let lib = G_WS + "/seed-libs";
+  build_run("sqlite", lib + "/sqlite/tests/sqlite_test.sd");
+  build_run("persist", lib + "/persist/tests/persist_test.sd");
+  build_run("web_auth_persist", lib + "/web_auth/tests/web_auth_persist_test.sd");
+  build_run("web_modules_persist", lib + "/web_framework/tests/web_modules_persist_test.sd");
+  run_oidc_e2e();
+}
+
+fn wait_mysql() -> bool {
+  let i = 0;
+  while i < 120 {
+    let a = List[string]();
+    push(ref a, "podman");
+    push(ref a, "exec");
+    push(ref a, G_MY);
+    push(ref a, "mysqladmin");
+    push(ref a, "ping");
+    push(ref a, "-h127.0.0.1");
+    push(ref a, "-useed");
+    push(ref a, "-pseed");
+    if ts_run_status(a) == 0 { return true; }
+    sleep_ms(1000);
+    i = i + 1;
+  }
+  return false;
+}
+
+fn start_pg() {
+  if ts_port_in_use(5432) {
+    fail("loopback port 5432 is already in use; the driver suites connect to 127.0.0.1:5432");
+  }
+  ts_podman_rm(G_PG);
+  let a = List[string]();
+  push(ref a, "podman");
+  push(ref a, "run");
+  push(ref a, "-d");
+  push(ref a, "--name");
+  push(ref a, G_PG);
+  push(ref a, "-e");
+  push(ref a, "POSTGRES_USER=seed");
+  push(ref a, "-e");
+  push(ref a, "POSTGRES_PASSWORD=seed");
+  push(ref a, "-e");
+  push(ref a, "POSTGRES_DB=seed");
+  push(ref a, "-p");
+  push(ref a, "127.0.0.1:5432:5432");
+  push(ref a, G_PG_IMAGE);
+  let out = "";
+  let err = "";
+  let status = 0;
+  ts_run_args(a, ref out, ref err, ref status);
+  if status != 0 { fail("PostgreSQL container failed to start: " + out + err); }
+  if !ts_wait_pg(G_PG, "seed", "seed", 90) {
+    fail("PostgreSQL container did not become ready");
+  }
+}
+
+fn start_mysql() {
+  if ts_port_in_use(3306) {
+    fail("loopback port 3306 is already in use; the driver suites connect to 127.0.0.1:3306");
+  }
+  ts_podman_rm(G_MY);
+  let a = List[string]();
+  push(ref a, "podman");
+  push(ref a, "run");
+  push(ref a, "-d");
+  push(ref a, "--name");
+  push(ref a, G_MY);
+  push(ref a, "-e");
+  push(ref a, "MYSQL_ROOT_PASSWORD=rootseed");
+  push(ref a, "-e");
+  push(ref a, "MYSQL_DATABASE=seed");
+  push(ref a, "-e");
+  push(ref a, "MYSQL_USER=seed");
+  push(ref a, "-e");
+  push(ref a, "MYSQL_PASSWORD=seed");
+  push(ref a, "-p");
+  push(ref a, "127.0.0.1:3306:3306");
+  push(ref a, G_MY_IMAGE);
+  let out = "";
+  let err = "";
+  let status = 0;
+  ts_run_args(a, ref out, ref err, ref status);
+  if status != 0 { fail("MySQL container failed to start: " + out + err); }
+  if !wait_mysql() { fail("MySQL container did not become ready"); }
+}
+
+fn run_postgres() {
+  start_pg();
+  let lib = G_WS + "/seed-libs";
+  build_run("postgres", lib + "/postgres/tests/postgres_test.sd");
+  build_run("persist", lib + "/persist/tests/persist_test.sd");
+  build_run("web_auth_persist", lib + "/web_auth/tests/web_auth_persist_test.sd");
+  build_run("web_modules_persist", lib + "/web_framework/tests/web_modules_persist_test.sd");
+  run_oidc_e2e();
+  ts_podman_rm(G_PG);
+}
+
+fn run_mysql() {
+  start_mysql();
+  let lib = G_WS + "/seed-libs";
+  build_run("mysql", lib + "/mysql/tests/mysql_test.sd");
+  build_run("persist", lib + "/persist/tests/persist_test.sd");
+  build_run("web_auth_persist", lib + "/web_auth/tests/web_auth_persist_test.sd");
+  build_run("web_modules_persist", lib + "/web_framework/tests/web_modules_persist_test.sd");
+  run_oidc_e2e();
+  ts_podman_rm(G_MY);
+}
+
+fn main() {
+  let arguments = args();
+  let only = "all";
+  if len(arguments) > 0 { only = get(ref arguments, 0); }
+  if only != "sqlite" && only != "postgres" && only != "mysql" && only != "all" {
+    print("db-integration: usage: db-integration [sqlite|postgres|mysql|all]");
+    exit(2);
+  }
+  G_WS = ts_detect_ws();
+  if len(G_WS) == 0 { die("run from the Seed workspace"); }
+  G_PROJECT = ts_detect_project(G_WS, "seed-web");
+  if len(G_PROJECT) == 0 { die("SeedWeb project root not found"); }
+  G_SEEDC = ts_seedc(G_WS);
+  G_PG = env("SEEDWEB_TEST_PG_CONTAINER");
+  if len(G_PG) == 0 { G_PG = "seedweb-test-pg"; }
+  G_MY = env("SEEDWEB_TEST_MYSQL_CONTAINER");
+  if len(G_MY) == 0 { G_MY = "seedweb-test-mysql"; }
+  G_PG_IMAGE = ts_pg_image();
+  G_MY_IMAGE = env("SEEDWEB_TEST_MYSQL_IMAGE");
+  if len(G_MY_IMAGE) == 0 { G_MY_IMAGE = "docker.io/library/mysql:8.0"; }
+  match fs_temp_dir("seedweb-dbtest-") {
+    Result.Ok(path) => { G_WORK = ts_slash(path); }
+    Result.Err(error) => { fail("cannot create work dir: " + error); }
+  }
+  match fs_temp_dir("seedweb-oidc-") {
+    Result.Ok(path) => { G_OIDC_WORK = ts_slash(path); }
+    Result.Err(error) => { fail("cannot create OIDC work dir: " + error); }
+  }
+  if ts_port_in_use(18470) {
+    fail("port 18470 is in use by the OIDC fixture");
+  }
+  print("db-integration: starting local OIDC fixture on 18470");
+  let fixture_bin = G_OIDC_WORK + "/oidc_fixture";
+  let fb_err = "";
+  if !ts_compile(G_SEEDC, G_PROJECT + "/tools/oidc_fixture.sd", fixture_bin, ref fb_err) { fail(fb_err); }
+  let fixture_args = List[string]();
+  push(ref fixture_args, fixture_bin);
+  push(ref fixture_args, G_OIDC_WORK + "/fixture");
+  push(ref fixture_args, "18470");
+  let no_env = List[string]();
+  let fixture_err = ts_spawn_log(fixture_args, "", no_env,
+    G_OIDC_WORK + "/fixture.log", ref G_FIXTURE_PID);
+  if len(fixture_err) > 0 { fail("OIDC fixture spawn: " + fixture_err); }
+  mkdir_p(G_OIDC_WORK);
+  let ready = false;
+  let attempt = 0;
+  while attempt < 60 && !ready {
+    let curl_args = List[string]();
+    push(ref curl_args, "curl");
+    push(ref curl_args, "-sk");
+    push(ref curl_args, "-o");
+    push(ref curl_args, "/dev/null");
+    push(ref curl_args, "--max-time");
+    push(ref curl_args, "1");
+    push(ref curl_args, "https://127.0.0.1:18470/.well-known/openid-configuration");
+    if file_exists(G_OIDC_WORK + "/fixture/ca.pem") &&
+       ts_run_status(curl_args) == 0 {
+      ready = true;
+    } else {
+      sleep_ms(250);
+    }
+    attempt = attempt + 1;
+  }
+  if !ready {
+    print(ts_read_or(G_OIDC_WORK + "/fixture.log", ""));
+    fail("OIDC fixture did not become ready");
+  }
+  print("db-integration: building OIDC end-to-end test");
+  let oidc_err = "";
+  if !ts_compile(G_SEEDC,
+      G_WS + "/seed-libs/web_auth_oidc/tests/oidc_persist_e2e_test.sd",
+      G_WORK + "/oidc-e2e", ref oidc_err) {
+    fail("OIDC e2e test build failed: " + oidc_err);
+  }
+  if only == "sqlite" { run_sqlite(); }
+  else if only == "postgres" { run_postgres(); }
+  else if only == "mysql" { run_mysql(); }
+  else {
+    run_sqlite();
+    run_postgres();
+    run_mysql();
+  }
+  cleanup();
+  print("db-integration: ok (" + only + ")");
+}

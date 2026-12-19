@@ -29,7 +29,7 @@ SeedWeb has an experimental implementation and a proposed policy in VERSIONING.m
 
 - [ ] Version reviewed on a clean commit.
 - [ ] Linux artifact and checksums published where applicable; use
-      `tools/publish-bundle.sh` for the experimental offline package bundle and
+      `tools/publish-bundle.sd` for the experimental offline package bundle and
       include `docs/PUBLISHING.md`, `docs/MIGRATION.md`, and
       `docs/BENCHMARKS.md`.
 - [ ] Post-publication smoke check completed.

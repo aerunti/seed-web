@@ -1,0 +1,882 @@
+#!/usr/bin/env seed
+// Build and verify a versioned offline SeedWeb package bundle (replaces
+// tools/publish-bundle.sd; all metadata/checksum/consumer work in Seed).
+// Usage: publish-bundle.sd [VERSION] [OUT_DIR]
+
+import "std.os";
+import "support/test_support.sd";
+import "../../../seed-libs/crypto/src/crypto.sd";
+import "../../../seed-libs/json/src/json.sd";
+
+let G_ROOT = "";
+let G_WS = "";
+let G_SEED_LANG = "";
+let G_SEEDC = "";
+let G_SEEDDEPS = "";
+let G_SEEDPROJECT = "";
+let G_OUT = "";
+let G_TARBALL = "";
+let G_VERSION = "";
+let G_WORK = "";
+
+let CONSUMER_MAIN = "import \"web_framework/src/web_framework.sd\";\nimport \"web_template/src/web_template.sd\";\nimport \"persist/src/persist.sd\";\n\nfn main() {\n  let methods = List[string]();\n  let paths = List[string]();\n  let handlers = List[string]();\n  let permissions = List[string]();\n  if !web_framework_route_add(ref methods, ref paths, ref handlers,\n      ref permissions, \"GET\", \"/items/:id\", \"items.show\", \"items.read\") {\n    die(\"consumer route registration failed\");\n  }\n  let guest = List[string]();\n  if web_framework_route_resolve(methods, paths, handlers, permissions, \"GET\",\n      \"/items/7\", guest) != -2 {\n    die(\"consumer RBAC denial failed\");\n  }\n  let reader = List[string]();\n  push(ref reader, \"items.read\");\n  if web_framework_route_resolve(methods, paths, handlers, permissions, \"GET\",\n      \"/items/7\", reader) != 0 {\n    die(\"consumer route resolution failed\");\n  }\n  let keys = List[string]();\n  let values = List[string]();\n  push(ref keys, \"title\"); push(ref values, \"<Published>\");\n  push(ref keys, \"show\"); push(ref values, \"1\");\n  let rendered = \"\";\n  if !web_template_render(\"{{#if show}}Hello {{title}}{{/if}}\", keys, values,\n      ref rendered) {\n    die(\"consumer template render failed\");\n  }\n  if rendered != \"Hello &lt;Published&gt;\" {\n    die(\"consumer template output mismatch: \" + rendered);\n  }\n  let error = \"\";\n  let handle = db_open_sqlite(\":memory:\", ref error);\n  if db_backend_name(handle.backend) != \"sqlite\" {\n    die(\"consumer persist open failed: \" + error);\n  }\n  let socket = db_dummy_socket();\n  let created = db_exec(ref handle, ref socket,\n      \"create table consumer_items (id integer primary key)\");\n  if !db_result_ok(ref created) { die(\"consumer persist exec failed\"); }\n  let closed = db_close(ref handle, socket);\n  if !closed { die(\"consumer persist close failed\"); }\n  print(\"consumer ok\");\n}\n";
+
+fn cleanup() {
+  if len(G_WORK) > 0 {
+    let ignored = ts_rm_rf(G_WORK);
+    G_WORK = "";
+  }
+}
+
+fn fail(msg: string) {
+  print("publish: " + msg);
+  cleanup();
+  exit(1);
+}
+
+fn mkdir_p(path: string) {
+  if len(path) == 0 || fs_is_dir(path) { return; }
+  if file_exists(path) { return; }
+  let parent = ts_parent(path);
+  if len(parent) > 0 && parent != path { mkdir_p(parent); }
+  let ignored = fs_mkdir(path);
+}
+
+fn cmp_bytes(a: string, b: string) -> int {
+  let n = len(a);
+  if len(b) < n { n = len(b); }
+  let i = 0;
+  while i < n && byte_at(a, i) == byte_at(b, i) { i = i + 1; }
+  if i == n {
+    if len(a) == len(b) { return 0; }
+    if len(a) < len(b) { return 0 - 1; }
+    return 1;
+  }
+  if byte_at(a, i) < byte_at(b, i) { return 0 - 1; }
+  return 1;
+}
+
+fn sort_strings(ref items: List[string]) {
+  let n = len(items);
+  let i = 0;
+  while i < n {
+    let j = i + 1;
+    while j < n {
+      if cmp_bytes(get(ref items, j), get(ref items, i)) < 0 {
+        let tmp = get(ref items, i);
+        set(ref items, i, get(ref items, j));
+        set(ref items, j, tmp);
+      }
+      j = j + 1;
+    }
+    i = i + 1;
+  }
+}
+
+fn map_set(ref keys: List[string], ref values: List[string], key: string,
+    value: string) {
+  let i = 0;
+  while i < len(keys) {
+    if get(ref keys, i) == key {
+      set(ref values, i, value);
+      return;
+    }
+    i = i + 1;
+  }
+  push(ref keys, key);
+  push(ref values, value);
+}
+
+fn map_sort(ref keys: List[string], ref values: List[string]) {
+  let n = len(keys);
+  let i = 0;
+  while i < n {
+    let j = i + 1;
+    while j < n {
+      if cmp_bytes(get(ref keys, j), get(ref keys, i)) < 0 {
+        let tk = get(ref keys, i);
+        let tv = get(ref values, i);
+        set(ref keys, i, get(ref keys, j));
+        set(ref values, i, get(ref values, j));
+        set(ref keys, j, tk);
+        set(ref values, j, tv);
+      }
+      j = j + 1;
+    }
+    i = i + 1;
+  }
+}
+
+fn spaces(n: int) -> string {
+  let b = Buf();
+  let i = 0;
+  while i < n { append_u8(ref b, 32); i = i + 1; }
+  return str(bytes(b));
+}
+
+fn q(s: string) -> string {
+  return json_quote_string(s);
+}
+
+fn emit_map(keys: List[string], values: List[string], indent: int) -> string {
+  if len(keys) == 0 { return "{}"; }
+  let out = "{\n";
+  let i = 0;
+  while i < len(keys) {
+    out = out + spaces(indent + 2) + q(get(ref keys, i)) + ": " +
+      q(get(ref values, i));
+    if i + 1 < len(keys) { out = out + ","; }
+    out = out + "\n";
+    i = i + 1;
+  }
+  return out + spaces(indent) + "}";
+}
+
+fn emit_string_array(values: List[string], indent: int) -> string {
+  if len(values) == 0 { return "[]"; }
+  let out = "[\n";
+  let i = 0;
+  while i < len(values) {
+    out = out + spaces(indent + 2) + q(get(ref values, i));
+    if i + 1 < len(values) { out = out + ","; }
+    out = out + "\n";
+    i = i + 1;
+  }
+  return out + spaces(indent) + "]";
+}
+
+fn is_key_char(c: int) -> bool {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+    (c >= 48 && c <= 57) || c == 95;
+}
+
+fn is_ws(c: int) -> bool {
+  return c == 32 || c == 9 || c == 10 || c == 13;
+}
+
+fn tokenize(text: string, ref keys: List[string], ref values: List[string]) {
+  let i = 0;
+  while i < len(text) {
+    if is_key_char(byte_at(text, i)) {
+      let start = i;
+      while i < len(text) && is_key_char(byte_at(text, i)) { i = i + 1; }
+      let key_end = i;
+      if i < len(text) && byte_at(text, i) == 61 {
+        i = i + 1;
+        let vstart = i;
+        while i < len(text) && !is_ws(byte_at(text, i)) { i = i + 1; }
+        let k = text[start .. key_end];
+        let v = text[vstart .. i];
+        map_set(ref keys, ref values, k, v);
+      }
+    } else {
+      i = i + 1;
+    }
+  }
+}
+
+fn tokens_json(text: string, indent: int) -> string {
+  let keys = List[string]();
+  let values = List[string]();
+  tokenize(text, ref keys, ref values);
+  map_sort(ref keys, ref values);
+  return emit_map(keys, values, indent);
+}
+
+fn strip_text(text: string) -> string {
+  let a = 0;
+  let b = len(text);
+  while a < b && is_ws(byte_at(text, a)) { a = a + 1; }
+  while b > a && is_ws(byte_at(text, b - 1)) { b = b - 1; }
+  return text[a .. b];
+}
+
+fn split_lines(text: string, ref out: List[string]) {
+  let start = 0;
+  let i = 0;
+  while i < len(text) {
+    if byte_at(text, i) == 10 {
+      let end = i;
+      if end > start && byte_at(text, end - 1) == 13 { end = end - 1; }
+      push(ref out, text[start .. end]);
+      start = i + 1;
+    }
+    i = i + 1;
+  }
+  if start < len(text) {
+    let end = len(text);
+    if end > start && byte_at(text, end - 1) == 13 { end = end - 1; }
+    push(ref out, text[start .. end]);
+  }
+}
+
+fn stripped_lines(text: string, ref out: List[string]) {
+  let s = strip_text(text);
+  if len(s) == 0 { return; }
+  split_lines(s, ref out);
+}
+
+fn lines_json(text: string, indent: int) -> string {
+  let values = List[string]();
+  stripped_lines(text, ref values);
+  return emit_string_array(values, indent);
+}
+
+fn map_from_lines(text: string, ref keys: List[string], ref values: List[string]) {
+  let lines = List[string]();
+  split_lines(text, ref lines);
+  let i = 0;
+  while i < len(lines) {
+    let line = get(ref lines, i);
+    let eq = -1;
+    let j = 0;
+    while j < len(line) {
+      if byte_at(line, j) == 61 { eq = j; j = len(line); }
+      else { j = j + 1; }
+    }
+    if eq >= 0 {
+      let k = strip_text(line[0 .. eq]);
+      let v = strip_text(line[eq + 1 .. len(line)]);
+      if len(k) > 0 { map_set(ref keys, ref values, k, v); }
+    }
+    i = i + 1;
+  }
+}
+
+fn deploy_json(text: string, indent: int) -> string {
+  let keys = List[string]();
+  let values = List[string]();
+  map_from_lines(text, ref keys, ref values);
+  map_sort(ref keys, ref values);
+  return emit_map(keys, values, indent);
+}
+
+fn proxy_matrix_json(text: string, indent: int) -> string {
+  let lines = List[string]();
+  split_lines(text, ref lines);
+  let objs = List[string]();
+  let i = 0;
+  while i < len(lines) {
+    let line = strip_text(get(ref lines, i));
+    if len(line) >= 6 && line[0 .. 6] == "proxy=" {
+      let keys = List[string]();
+      let values = List[string]();
+      tokenize(line, ref keys, ref values);
+      map_sort(ref keys, ref values);
+      push(ref objs, emit_map(keys, values, indent + 2));
+    }
+    i = i + 1;
+  }
+  if len(objs) == 0 { return "[]"; }
+  let out = "[\n";
+  i = 0;
+  while i < len(objs) {
+    out = out + spaces(indent + 2) + get(ref objs, i);
+    if i + 1 < len(objs) { out = out + ","; }
+    out = out + "\n";
+    i = i + 1;
+  }
+  return out + spaces(indent) + "]";
+}
+
+fn toml_field(text: string, section: string, field: string) -> string {
+  let lines = List[string]();
+  split_lines(text, ref lines);
+  let in_section = false;
+  let i = 0;
+  while i < len(lines) {
+    let s = strip_text(get(ref lines, i));
+    if len(s) > 0 && byte_at(s, 0) != 35 {
+      if byte_at(s, 0) == 91 {
+        in_section = (s == "[" + section + "]");
+      } else if in_section {
+        let eq = -1;
+        let j = 0;
+        while j < len(s) {
+          if byte_at(s, j) == 61 { eq = j; j = len(s); } else { j = j + 1; }
+        }
+        if eq >= 0 {
+          let k = strip_text(s[0 .. eq]);
+          if k == field {
+            let v = strip_text(s[eq + 1 .. len(s)]);
+            if len(v) >= 2 && byte_at(v, 0) == 34 &&
+               byte_at(v, len(v) - 1) == 34 {
+              return v[1 .. len(v) - 1];
+            }
+            return v;
+          }
+        }
+      }
+    }
+    i = i + 1;
+  }
+  return "";
+}
+
+fn valid_dep_name(name: string) -> bool {
+  if len(name) == 0 { return false; }
+  let i = 0;
+  while i < len(name) {
+    let c = byte_at(name, i);
+    let ok = (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95;
+    if !ok { return false; }
+    i = i + 1;
+  }
+  return true;
+}
+
+fn parse_dependencies(text: string, ref names: List[string],
+    ref rels: List[string]) {
+  let lines = List[string]();
+  split_lines(text, ref lines);
+  let in_deps = false;
+  let i = 0;
+  while i < len(lines) {
+    let s = strip_text(get(ref lines, i));
+    if len(s) == 0 || byte_at(s, 0) == 35 { i = i + 1; continue; }
+    if byte_at(s, 0) == 91 {
+      in_deps = (s == "[dependencies]");
+      i = i + 1;
+      continue;
+    }
+    if in_deps {
+      let eq = -1;
+      let j = 0;
+      while j < len(s) {
+        if byte_at(s, j) == 61 { eq = j; j = len(s); } else { j = j + 1; }
+      }
+      if eq > 0 {
+        let k = strip_text(s[0 .. eq]);
+        let v = strip_text(s[eq + 1 .. len(s)]);
+        if valid_dep_name(k) && len(v) >= 2 && byte_at(v, 0) == 34 &&
+           byte_at(v, len(v) - 1) == 34 {
+          push(ref names, k);
+          push(ref rels, v[1 .. len(v) - 1]);
+        }
+      }
+    }
+    i = i + 1;
+  }
+}
+
+fn all_digits(text: string, start: int, end: int) -> bool {
+  if end <= start { return false; }
+  let i = start;
+  while i < end {
+    let c = byte_at(text, i);
+    if c < 48 || c > 57 { return false; }
+    i = i + 1;
+  }
+  return true;
+}
+
+fn valid_version(v: string) -> bool {
+  let d1 = -1;
+  let d2 = -1;
+  let i = 0;
+  while i < len(v) {
+    if byte_at(v, i) == 46 {
+      if d1 < 0 { d1 = i; }
+      else if d2 < 0 { d2 = i; }
+      else { return false; }
+    }
+    i = i + 1;
+  }
+  if d1 <= 0 || d2 <= d1 + 1 || d2 >= len(v) - 1 { return false; }
+  if !all_digits(v, 0, d1) || !all_digits(v, d1 + 1, d2) { return false; }
+  // patch starts at d2+1, digits until suffix
+  let p = d2 + 1;
+  while p < len(v) {
+    let c = byte_at(v, p);
+    if c < 48 || c > 57 { break; }
+    p = p + 1;
+  }
+  if p == d2 + 1 { return false; }
+  if p == len(v) { return true; }
+  let sep = byte_at(v, p);
+  if sep != 45 && sep != 43 { return false; }
+  if p + 1 >= len(v) { return false; }
+  p = p + 1;
+  while p < len(v) {
+    let c = byte_at(v, p);
+    let ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+      (c >= 48 && c <= 57) || c == 46 || c == 45;
+    if !ok { return false; }
+    p = p + 1;
+  }
+  return true;
+}
+
+fn copy_tree_excl(src: string, dst: string) {
+  mkdir_p(dst);
+  match fs_list(src) {
+    Result.Ok(names) => {
+      let i = 0;
+      while i < len(names) {
+        let name = get(ref names, i);
+        if len(name) > 0 && name != "." && name != ".." &&
+           name != ".seed-vendored" {
+          let from = ts_join(src, name);
+          let to = ts_join(dst, name);
+          if fs_is_dir(from) {
+            copy_tree_excl(from, to);
+          } else if stat(from) == 0 {
+            write_file(to, read_file(from));
+          }
+        }
+        i = i + 1;
+      }
+    }
+    Result.Err(_) => { }
+  }
+}
+
+fn collect_rel_files(dir: string, prefix: string, ref out: List[string]) {
+  match fs_list(dir) {
+    Result.Ok(names) => {
+      let i = 0;
+      while i < len(names) {
+        let name = get(ref names, i);
+        if len(name) > 0 && name != "." && name != ".." {
+          let full = ts_join(dir, name);
+          if fs_is_dir(full) {
+            collect_rel_files(full, prefix + name + "/", ref out);
+          } else if stat(full) == 0 {
+            push(ref out, prefix + name);
+          }
+        }
+        i = i + 1;
+      }
+    }
+    Result.Err(_) => { }
+  }
+}
+
+fn nul_string() -> string {
+  let b = Buf();
+  append_u8(ref b, 0);
+  return str(bytes(b));
+}
+
+fn dir_digest(dir: string) -> string {
+  let rels = List[string]();
+  collect_rel_files(dir, "", ref rels);
+  sort_strings(ref rels);
+  let state = sha256_stream_new();
+  let zero = nul_string();
+  let i = 0;
+  while i < len(rels) {
+    let rel = get(ref rels, i);
+    sha256_stream_update(ref state, bytes(rel));
+    sha256_stream_update(ref state, bytes(zero));
+    sha256_stream_update(ref state, bytes(read_file(ts_join(dir, rel))));
+    i = i + 1;
+  }
+  return text_hex_encode_string(sha256_stream_final(ref state));
+}
+
+fn file_sha256(path: string) -> string {
+  return text_hex_encode_string(sha256(bytes(read_file(path))));
+}
+
+fn env_argv(pairs: List[string], args: List[string]) -> List[string] {
+  let a = List[string]();
+  push(ref a, "/usr/bin/env");
+  let i = 0;
+  while i < len(pairs) { push(ref a, get(ref pairs, i)); i = i + 1; }
+  i = 0;
+  while i < len(args) { push(ref a, get(ref args, i)); i = i + 1; }
+  return a;
+}
+
+fn run_plain(args: List[string], cwd: string, ref out: string, ref err: string,
+    ref status: int) {
+  let o = proc_options_new();
+  o.cwd = cwd;
+  let r = proc_capture(args, ref o);
+  out = r.stdout;
+  err = r.stderr;
+  status = r.status;
+}
+
+fn run_env(args: List[string], cwd: string, pairs: List[string],
+    ref out: string, ref err: string, ref status: int) {
+  let o = proc_options_new();
+  o.cwd = cwd;
+  let r = proc_capture(env_argv(pairs, args), ref o);
+  out = r.stdout;
+  err = r.stderr;
+  status = r.status;
+}
+
+fn run_ok(args: List[string], cwd: string, label: string) {
+  let out = "";
+  let err = "";
+  let status = 0;
+  run_plain(args, cwd, ref out, ref err, ref status);
+  if status != 0 { fail(label + " failed: " + out + err); }
+}
+
+fn copy_required(src: string, dst: string, label: string) {
+  if !file_exists(src) { fail("missing " + label + " " + src); }
+  write_file(dst, read_file(src));
+}
+
+fn project_step(subargs: List[string], cwd: string, envp: List[string],
+    label: string) {
+  let a = List[string]();
+  push(ref a, G_SEEDPROJECT);
+  let i = 0;
+  while i < len(subargs) { push(ref a, get(ref subargs, i)); i = i + 1; }
+  let out = "";
+  let err = "";
+  let status = 0;
+  run_env(a, cwd, envp, ref out, ref err, ref status);
+  if status != 0 { fail(label + " failed: " + out + err); }
+}
+
+fn main() {
+  G_WS = ts_detect_ws();
+  if len(G_WS) == 0 { fail("run from the Seed workspace"); }
+  G_ROOT = ts_detect_project(G_WS, "seed-web");
+  if len(G_ROOT) == 0 { fail("SeedWeb project root not found"); }
+  G_SEED_LANG = ts_slash(env("SEED_LANG"));
+  if len(G_SEED_LANG) == 0 { G_SEED_LANG = G_WS + "/seed-lang"; }
+  G_SEEDC = ts_slash(env("SEEDC"));
+  if len(G_SEEDC) == 0 { G_SEEDC = G_SEED_LANG + "/.build/seedc"; }
+  G_SEEDDEPS = ts_slash(env("SEEDDEPS"));
+  if len(G_SEEDDEPS) == 0 { G_SEEDDEPS = G_SEED_LANG + "/.build/seeddeps"; }
+  G_SEEDPROJECT = ts_slash(env("SEEDPROJECT"));
+  if len(G_SEEDPROJECT) == 0 { G_SEEDPROJECT = G_SEED_LANG + "/.build/seed_project"; }
+
+  let a = args();
+  let version = "";
+  let out_input = G_ROOT + "/build/releases";
+  if len(a) > 0 { version = get(ref a, 0); }
+  if len(a) > 1 { out_input = get(ref a, 1); }
+  if len(version) == 0 {
+    version = toml_field(read_file(G_ROOT + "/seed.toml"), "package", "version");
+  }
+  if len(version) == 0 { fail("seed.toml has no package version"); }
+  if !valid_version(version) {
+    fail("version must be MAJOR.MINOR.PATCH[-prerelease]");
+  }
+  G_VERSION = version;
+  mkdir_p(out_input);
+  if byte_at(out_input, 0) != 47 {
+    out_input = ts_slash(cwd()) + "/" + out_input;
+  }
+  while len(out_input) > 1 && byte_at(out_input, len(out_input) - 1) == 47 {
+    out_input = out_input[0 .. len(out_input) - 1];
+  }
+  G_OUT = out_input;
+  G_TARBALL = G_OUT + "/seedweb-" + version + ".tar.gz";
+  if file_exists(G_TARBALL) && env("SEEDWEB_PUBLISH_OVERWRITE") != "1" {
+    fail("refusing to overwrite existing " + G_TARBALL +
+      " (set SEEDWEB_PUBLISH_OVERWRITE=1)");
+  }
+  if stat(G_SEEDC) != 0 { fail("required Seed tool missing: " + G_SEEDC); }
+  if stat(G_SEEDDEPS) != 0 { fail("required Seed tool missing: " + G_SEEDDEPS); }
+  if stat(G_SEEDPROJECT) != 0 { fail("required Seed tool missing: " + G_SEEDPROJECT); }
+
+  match fs_temp_dir("seedweb-publish-") {
+    Result.Ok(path) => { G_WORK = ts_slash(path); }
+    Result.Err(error) => { fail("cannot create work dir: " + error); }
+  }
+  let stage = G_WORK + "/seedweb-" + version;
+  mkdir_p(stage + "/packages");
+  mkdir_p(stage + "/docs");
+  mkdir_p(stage + "/evidence");
+
+  let names = List[string]();
+  let rels = List[string]();
+  let root_toml = read_file(G_ROOT + "/seed.toml");
+  parse_dependencies(root_toml, ref names, ref rels);
+  if len(names) == 0 { fail("no dependencies found in seed.toml"); }
+
+  let versions = List[string]();
+  let digests = List[string]();
+  let i = 0;
+  while i < len(names) {
+    let name = get(ref names, i);
+    let rel = get(ref rels, i);
+    let src = G_ROOT + "/" + rel;
+    if stat(src + "/seed.toml") != 0 {
+      fail("dependency " + name + " has no seed.toml at " + rel);
+    }
+    let dest = stage + "/packages/" + name;
+    copy_tree_excl(src, dest);
+    let pkg_toml = read_file(dest + "/seed.toml");
+    let pname = toml_field(pkg_toml, "package", "name");
+    let pversion = toml_field(pkg_toml, "package", "version");
+    if pname != name {
+      fail("package name mismatch for " + name + ": " + pname);
+    }
+    if !valid_version(pversion) {
+      fail("invalid version for " + name + ": " + pversion);
+    }
+    push(ref versions, pversion);
+    push(ref digests, dir_digest(dest));
+    i = i + 1;
+  }
+
+  let index = "{\n";
+  index = index + "  \"compatibility_policy\": " +
+    q("docs/VERSIONING.md (proposal pending approval)") + ",\n";
+  index = index + "  \"experimental\": true,\n";
+  index = index + "  \"format\": 1,\n";
+  index = index + "  \"license\": \"MIT\",\n";
+  index = index + "  \"packages\": [";
+  i = 0;
+  while i < len(names) {
+    let name = get(ref names, i);
+    if i > 0 { index = index + ","; }
+    index = index + "\n    {\n";
+    index = index + "      \"digest\": " + q(get(ref digests, i)) + ",\n";
+    index = index + "      \"name\": " + q(name) + ",\n";
+    index = index + "      \"path\": " + q("packages/" + name) + ",\n";
+    index = index + "      \"version\": " + q(get(ref versions, i)) + "\n";
+    index = index + "    }";
+    i = i + 1;
+  }
+  index = index + "\n  ],\n";
+  index = index + "  \"release\": \"seedweb\",\n";
+  index = index + "  \"version\": " + q(version) + "\n}\n";
+  write_file(stage + "/index.json", index);
+
+  let docs = List[string]();
+  push(ref docs, "PUBLISHING.md");
+  push(ref docs, "MIGRATION.md");
+  push(ref docs, "BENCHMARKS.md");
+  push(ref docs, "CHANGELOG.md");
+  push(ref docs, "APPROVALS.md");
+  i = 0;
+  while i < len(docs) {
+    let doc = get(ref docs, i);
+    copy_required(G_ROOT + "/docs/" + doc, stage + "/docs/" + doc, doc);
+    i = i + 1;
+  }
+  copy_required(G_ROOT + "/LICENSE", stage + "/LICENSE", "LICENSE");
+
+  let evidence = List[string]();
+  push(ref evidence, "load-latest");
+  push(ref evidence, "proxy-matrix-latest");
+  push(ref evidence, "deploy-validation-latest");
+  push(ref evidence, "pg-concurrency-latest");
+  push(ref evidence, "pg-migrations-latest");
+  push(ref evidence, "upgrade-llm-latest");
+  push(ref evidence, "http-hardening-latest");
+  push(ref evidence, "oidc-proxy-latest");
+  push(ref evidence, "ipv6-listener-latest");
+  push(ref evidence, "generated-oidc-latest");
+  push(ref evidence, "jwks-concurrency-latest");
+  i = 0;
+  while i < len(evidence) {
+    let name = get(ref evidence, i);
+    let src = G_ROOT + "/build/" + name + ".txt";
+    if !file_exists(src) {
+      fail("missing benchmark evidence build/" + name +
+        ".txt; run the corresponding tool first");
+    }
+    write_file(stage + "/evidence/" + name + ".txt", read_file(src));
+    i = i + 1;
+  }
+  let devtime = G_WS + "/seed-bench/devtime/results/RERUN-2026-12-16.md";
+  if !file_exists(devtime) {
+    fail("missing devtime record " + devtime);
+  }
+  write_file(stage + "/evidence/devtime-rerun.md", read_file(devtime));
+
+  let load_t = ts_read_or(stage + "/evidence/load-latest.txt", "");
+  let concurrency_t = ts_read_or(stage + "/evidence/pg-concurrency-latest.txt", "");
+  let hardening_t = ts_read_or(stage + "/evidence/http-hardening-latest.txt", "");
+  let oidc_proxy_t = ts_read_or(stage + "/evidence/oidc-proxy-latest.txt", "");
+  let ipv6_t = ts_read_or(stage + "/evidence/ipv6-listener-latest.txt", "");
+  let generated_t = ts_read_or(stage + "/evidence/generated-oidc-latest.txt", "");
+  let jwks_t = ts_read_or(stage + "/evidence/jwks-concurrency-latest.txt", "");
+  let migrations_t = ts_read_or(stage + "/evidence/pg-migrations-latest.txt", "");
+  let upgrade_t = ts_read_or(stage + "/evidence/upgrade-llm-latest.txt", "");
+  let proxy_t = ts_read_or(stage + "/evidence/proxy-matrix-latest.txt", "");
+  let deploy_t = ts_read_or(stage + "/evidence/deploy-validation-latest.txt", "");
+
+  let ek = List[string]();
+  let ev = List[string]();
+  map_set(ref ek, ref ev, "deploy_validation", "evidence/deploy-validation-latest.txt");
+  map_set(ref ek, ref ev, "devtime_rerun", "evidence/devtime-rerun.md");
+  map_set(ref ek, ref ev, "generated_oidc", "evidence/generated-oidc-latest.txt");
+  map_set(ref ek, ref ev, "http_hardening", "evidence/http-hardening-latest.txt");
+  map_set(ref ek, ref ev, "ipv6_listener", "evidence/ipv6-listener-latest.txt");
+  map_set(ref ek, ref ev, "jwks_concurrency", "evidence/jwks-concurrency-latest.txt");
+  map_set(ref ek, ref ev, "load", "evidence/load-latest.txt");
+  map_set(ref ek, ref ev, "oidc_proxy", "evidence/oidc-proxy-latest.txt");
+  map_set(ref ek, ref ev, "pg_concurrency", "evidence/pg-concurrency-latest.txt");
+  map_set(ref ek, ref ev, "pg_migrations", "evidence/pg-migrations-latest.txt");
+  map_set(ref ek, ref ev, "proxy_matrix", "evidence/proxy-matrix-latest.txt");
+  map_set(ref ek, ref ev, "upgrade_llm", "evidence/upgrade-llm-latest.txt");
+  map_sort(ref ek, ref ev);
+
+  let bench = "{\n";
+  bench = bench + "  \"deploy_validation\": " + deploy_json(deploy_t, 2) + ",\n";
+  bench = bench + "  \"devtime_note\": " + q("Reproducible measurements rerun 2026-12-16; wall-clock comparison remains 2026-12-05 pending fresh isolated executor sessions per PROTOCOL.md") + ",\n";
+  bench = bench + "  \"evidence\": " + emit_map(ek, ev, 2) + ",\n";
+  bench = bench + "  \"format\": 1,\n";
+  bench = bench + "  \"generated_oidc\": " + lines_json(generated_t, 2) + ",\n";
+  bench = bench + "  \"http_hardening\": " + tokens_json(hardening_t, 2) + ",\n";
+  bench = bench + "  \"ipv6_listener\": " + tokens_json(ipv6_t, 2) + ",\n";
+  bench = bench + "  \"jwks_concurrency\": " + lines_json(jwks_t, 2) + ",\n";
+  bench = bench + "  \"load\": " + tokens_json(load_t, 2) + ",\n";
+  bench = bench + "  \"oidc_proxy\": " + lines_json(oidc_proxy_t, 2) + ",\n";
+  bench = bench + "  \"pg_concurrency\": " + tokens_json(concurrency_t, 2) + ",\n";
+  bench = bench + "  \"pg_migrations\": " + lines_json(migrations_t, 2) + ",\n";
+  bench = bench + "  \"proxy_matrix\": " + proxy_matrix_json(proxy_t, 2) + ",\n";
+  bench = bench + "  \"release\": \"seedweb\",\n";
+  bench = bench + "  \"upgrade_llm\": " + lines_json(upgrade_t, 2) + ",\n";
+  bench = bench + "  \"version\": " + q(version) + "\n}\n";
+  write_file(stage + "/benchmarks.json", bench);
+
+  let files = List[string]();
+  collect_rel_files(stage, "", ref files);
+  sort_strings(ref files);
+  let checksums = "";
+  i = 0;
+  while i < len(files) {
+    let rel = get(ref files, i);
+    if rel != "checksums.sha256" {
+      checksums = checksums + file_sha256(stage + "/" + rel) + "  " + rel + "\n";
+    }
+    i = i + 1;
+  }
+  write_file(stage + "/checksums.sha256", checksums);
+
+  let tar_args = List[string]();
+  push(ref tar_args, "tar");
+  push(ref tar_args, "--sort=name");
+  push(ref tar_args, "--mtime=UTC 2020-01-01");
+  push(ref tar_args, "--owner=0");
+  push(ref tar_args, "--group=0");
+  push(ref tar_args, "--numeric-owner");
+  push(ref tar_args, "-czf");
+  push(ref tar_args, G_TARBALL);
+  push(ref tar_args, "-C");
+  push(ref tar_args, G_WORK);
+  push(ref tar_args, "seedweb-" + version);
+  run_ok(tar_args, G_WORK, "tar creation");
+
+  let tar_name = "seedweb-" + version + ".tar.gz";
+  let sha_args = List[string]();
+  push(ref sha_args, "sha256sum");
+  push(ref sha_args, tar_name);
+  let sha_out = "";
+  let sha_err = "";
+  let sha_status = 0;
+  run_plain(sha_args, G_OUT, ref sha_out, ref sha_err, ref sha_status);
+  if sha_status != 0 { fail("sha256sum failed: " + sha_out + sha_err); }
+  let toks = List[string]();
+  ts_split_ws(sha_out, ref toks);
+  if len(toks) == 0 { fail("sha256sum produced no digest"); }
+  let tar_sha = get(ref toks, 0);
+  write_file(G_TARBALL + ".sha256", tar_sha + "  " + tar_name + "\n");
+
+  let verify_dir = G_WORK + "/verify";
+  let consumer = G_WORK + "/consumer";
+  mkdir_p(verify_dir);
+  mkdir_p(consumer + "/src");
+  let check_args = List[string]();
+  push(ref check_args, "sha256sum");
+  push(ref check_args, "-c");
+  push(ref check_args, tar_name + ".sha256");
+  run_ok(check_args, G_OUT, "tarball checksum verification");
+  let extract_args = List[string]();
+  push(ref extract_args, "tar");
+  push(ref extract_args, "-xzf");
+  push(ref extract_args, G_TARBALL);
+  push(ref extract_args, "-C");
+  push(ref extract_args, verify_dir);
+  run_ok(extract_args, "", "tarball extraction");
+  let bundle = verify_dir + "/seedweb-" + version;
+  let verify_args = List[string]();
+  push(ref verify_args, "sha256sum");
+  push(ref verify_args, "-c");
+  push(ref verify_args, "checksums.sha256");
+  run_ok(verify_args, bundle, "bundle checksum verification");
+
+  let consumer_toml = "[package]\nname = \"consumer_app\"\nversion = \"0.1.0\"\nkind = \"bin\"\n\n[dependencies]\n";
+  i = 0;
+  while i < len(names) {
+    let name = get(ref names, i);
+    copy_tree_excl(bundle + "/packages/" + name, consumer + "/src/" + name);
+    consumer_toml = consumer_toml + name + " = \"src/" + name + "\"\n";
+    i = i + 1;
+  }
+  write_file(consumer + "/seed.toml", consumer_toml);
+  write_file(consumer + "/src/main.sd", CONSUMER_MAIN);
+
+  let envp = List[string]();
+  push(ref envp, "SEED_LANG=" + G_SEED_LANG);
+  push(ref envp, "SEED_ROOT=" + G_SEED_LANG);
+  push(ref envp, "SEEDC=" + G_SEEDC);
+  push(ref envp, "SEEDDEPS=" + G_SEEDDEPS);
+  push(ref envp, "SEEDPROJECT=" + G_SEEDPROJECT);
+  let sub = List[string]();
+  push(ref sub, "pkg"); push(ref sub, "resolve"); push(ref sub, ".");
+  project_step(sub, consumer, envp, "pkg resolve");
+  sub = List[string]();
+  push(ref sub, "pkg"); push(ref sub, "install"); push(ref sub, ".");
+  project_step(sub, consumer, envp, "pkg install");
+  sub = List[string]();
+  push(ref sub, "pkg"); push(ref sub, "verify"); push(ref sub, ".");
+  project_step(sub, consumer, envp, "pkg verify");
+  sub = List[string]();
+  push(ref sub, "check"); push(ref sub, ".");
+  project_step(sub, consumer, envp, "check");
+  sub = List[string]();
+  push(ref sub, "build"); push(ref sub, ".");
+  project_step(sub, consumer, envp, "build");
+
+  let consumer_bin = consumer + "/build/consumer_app";
+  if stat(consumer_bin) != 0 {
+    fail("consumer build did not produce build/consumer_app");
+  }
+  let run_bin = List[string]();
+  push(ref run_bin, consumer_bin);
+  let bin_out = "";
+  let bin_err = "";
+  let bin_status = 0;
+  run_plain(run_bin, consumer, ref bin_out, ref bin_err, ref bin_status);
+  if bin_status != 0 || text_trim(bin_out) != "consumer ok" {
+    fail("consumer output mismatch: " + bin_out + bin_err);
+  }
+
+  let tamper_path = consumer + "/src/web_template/src/web_template.sd";
+  write_file(tamper_path, read_file(tamper_path) + "\n// tampered after publish\n");
+  let verify_sub = List[string]();
+  push(ref verify_sub, "pkg"); push(ref verify_sub, "verify"); push(ref verify_sub, ".");
+  let tamper_args = List[string]();
+  push(ref tamper_args, G_SEEDPROJECT);
+  let ti = 0;
+  while ti < len(verify_sub) { push(ref tamper_args, get(ref verify_sub, ti)); ti = ti + 1; }
+  let tamper_out = "";
+  let tamper_err = "";
+  let tamper_status = 0;
+  run_env(tamper_args, consumer, envp, ref tamper_out, ref tamper_err,
+    ref tamper_status);
+  if tamper_status == 0 {
+    fail("tampered package content was accepted by pkg verify");
+  }
+  print("publish: tamper detection ok");
+
+  let record = "publish-bundle " + ts_now_iso() + "\n" +
+    "version=" + version + "\n" +
+    "artifact=" + G_TARBALL + "\n" +
+    "sha256=" + tar_sha + "\n" +
+    "packages=" + str(len(names)) + "\n" +
+    "checksums=verified\n" +
+    "consumer=resolve/install/verify/check/build/runtime ok\n" +
+    "tamper_detection=rejected\n" +
+    "benchmarks=devtime,load,proxy_matrix,deploy_validation,pg_concurrency,pg_migrations,upgrade_llm,http_hardening,oidc_proxy,ipv6_listener,generated_oidc,jwks_concurrency\n";
+  mkdir_p(G_ROOT + "/build");
+  write_file(G_ROOT + "/build/publish-latest.txt", record);
+  print(text_trim(record));
+  print("publish: ok (" + version + ") -> " + G_TARBALL);
+  cleanup();
+}

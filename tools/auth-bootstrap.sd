@@ -1,0 +1,29 @@
+#!/usr/bin/env seed
+// Create the initial SeedWeb account using config/identity.env.
+import "support/identity_config.sd";
+import "std.os";
+
+fn main() {
+  let a = args();
+  if len(a) != 2 {
+    die("usage: auth-bootstrap.sd EMAIL DISPLAY_NAME");
+  }
+  let root = identity_find_root();
+  if len(root) == 0 { die("auth-bootstrap: seed.toml not found"); }
+  let cfg = ic_default();
+  let err = "";
+  if !identity_load_config(root + "/config/identity.env", ref cfg, ref err) {
+    die(err);
+  }
+  let bin = root + "/build/auth-bootstrap";
+  if stat(bin) != 0 {
+    die("auth-bootstrap: build/auth-bootstrap missing; run tools/build.sd");
+  }
+  let _cd = chdir(root);
+  let cmd = List[string]();
+  push(ref cmd, bin);
+  push(ref cmd, identity_pg_conninfo(cfg));
+  push(ref cmd, a[0]); push(ref cmd, a[1]);
+  let rc = process_run(cmd);
+  if rc != 0 { die("auth-bootstrap: failed with status " + str(rc)); }
+}

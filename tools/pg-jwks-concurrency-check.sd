@@ -1,0 +1,523 @@
+#!/usr/bin/env seed
+// Concurrent PostgreSQL JWKS refresh-claim check with the rotating-key local
+// OIDC fixture (replaces pg-jwks-concurrency-check.sd).
+
+import "std.os";
+import "support/test_support.sd";
+import "../../../seed-libs/crypto/src/crypto.sd";
+import "../../../seed-libs/json/src/json.sd";
+import "../../../seed-libs/jwt/src/jwt.sd";
+
+let G_HERE = "";
+let G_WS = "";
+let G_SEED_LANG = "";
+let G_SEEDC = "";
+let G_PG = "seedweb-jwks-pg";
+let G_FIXTURE_PORT = 18470;
+let G_WORK = "";
+let G_RESULT = "";
+let G_FIXTURE_PID = 0;
+let G_WORKERS = 8;
+let G_CA = "";
+
+fn cleanup() {
+  if G_FIXTURE_PID > 0 {
+    let ignored_k = proc_kill(G_FIXTURE_PID, 15);
+    let ignored_w = proc_wait_timeout(G_FIXTURE_PID, 1000);
+    G_FIXTURE_PID = 0;
+  }
+  ts_podman_rm(G_PG);
+  if len(G_WORK) > 0 {
+    let ignored_rm = ts_rm_rf(G_WORK);
+    G_WORK = "";
+  }
+}
+
+fn fail(msg: string) {
+  print("jwks-concurrency: FAIL - " + msg);
+  cleanup();
+  exit(1);
+}
+
+fn mkdir_p(path: string) {
+  if len(path) == 0 || fs_is_dir(path) { return; }
+  if file_exists(path) { return; }
+  let parent = ts_parent(path);
+  if len(parent) > 0 && parent != path { mkdir_p(parent); }
+  let ignored = fs_mkdir(path);
+}
+
+fn tail_lines(text: string, max_lines: int) -> string {
+  let count = 0;
+  let i = len(text) - 1;
+  while i >= 0 && count <= max_lines {
+    if byte_at(text, i) == 10 { count = count + 1; }
+    i = i - 1;
+  }
+  if i < 0 { return text; }
+  return text[i + 1 .. len(text)];
+}
+
+fn run_plain(args: List[string], cwd: string, ref out: string, ref err: string,
+    ref status: int) {
+  let o = proc_options_new();
+  o.cwd = cwd;
+  let r = proc_capture(args, ref o);
+  out = r.stdout;
+  err = r.stderr;
+  status = r.status;
+}
+
+fn strip_all_ws(text: string) -> string {
+  let b = Buf();
+  let i = 0;
+  while i < len(text) {
+    let c = byte_at(text, i);
+    if c != 32 && c != 9 && c != 10 && c != 13 { append_u8(ref b, c); }
+    i = i + 1;
+  }
+  return str(bytes(b));
+}
+
+fn all_digits(text: string) -> bool {
+  if len(text) == 0 { return false; }
+  let i = 0;
+  while i < len(text) {
+    let c = byte_at(text, i);
+    if c < 48 || c > 57 { return false; }
+    i = i + 1;
+  }
+  return true;
+}
+
+fn b64url_encode(data: bytes) -> string {
+  let encoded = text_b64_encode_string(data);
+  let out = Buf();
+  let i = 0;
+  while i < len(encoded) {
+    let c = byte_at(encoded, i);
+    if c == 43 { append_u8(ref out, 45); }
+    else if c == 47 { append_u8(ref out, 95); }
+    else if c != 61 { append_u8(ref out, c); }
+    i = i + 1;
+  }
+  return str(bytes(out));
+}
+
+fn mint_token(verifier: string, nonce: string, rotate: bool,
+    token_path: string) {
+  let challenge = b64url_encode(sha256(bytes(verifier)));
+  let code = nonce + "|" + challenge + "|sub-linked";
+  if rotate { code = code + "|rotate"; }
+  let a = List[string]();
+  push(ref a, "curl"); push(ref a, "-sk");
+  push(ref a, "--resolve");
+  push(ref a, "localhost:" + str(G_FIXTURE_PORT) + ":127.0.0.1");
+  push(ref a, "--max-time"); push(ref a, "10");
+  push(ref a, "-X"); push(ref a, "POST");
+  push(ref a, "-H"); push(ref a, "Content-Type: application/x-www-form-urlencoded");
+  push(ref a, "--data-urlencode"); push(ref a, "grant_type=authorization_code");
+  push(ref a, "--data-urlencode"); push(ref a, "code=" + code);
+  push(ref a, "--data-urlencode"); push(ref a, "code_verifier=" + verifier);
+  push(ref a, "--data-urlencode"); push(ref a, "client_id=web-app");
+  push(ref a, "--data-urlencode"); push(ref a, "client_secret=web-secret");
+  push(ref a, "https://localhost:" + str(G_FIXTURE_PORT) + "/token");
+  let out = ""; let err = ""; let status = 0;
+  run_plain(a, "", ref out, ref err, ref status);
+  if status != 0 { fail("token request failed: " + out + err); }
+  let doc = json_new();
+  json_parse_into_fatal(ref doc, out);
+  let idx = json_object_get(ref doc, 0, "id_token");
+  if idx < 0 { fail("token response missing id_token"); }
+  let token = json_string(ref doc, idx);
+  write_file(token_path, token);
+}
+
+fn token_kid(token_path: string) -> string {
+  let token = text_trim(ts_read_or(token_path, ""));
+  let header = ""; let payload = ""; let sig = "";
+  if !jwt_split(token, ref header, ref payload, ref sig) {
+    fail("token KID parse failed: invalid token");
+  }
+  let header_text = jwt_decode_text(header);
+  let doc = json_new();
+  json_parse_into_fatal(ref doc, header_text);
+  let idx = json_object_get(ref doc, 0, "kid");
+  if idx < 0 { fail("token header missing kid"); }
+  return json_string(ref doc, idx);
+}
+
+fn spawn_worker(args: List[string], log_path: string, ref out_pid: int) {
+  let o = proc_spawn_options_new();
+  o.stdout = log_path;
+  o.stderr = log_path;
+  push(ref o.env, "SSL_CERT_FILE=" + G_CA);
+  match proc_spawn(args, ref o) {
+    Result.Ok(pid) => { out_pid = pid; }
+    Result.Err(error) => { fail("worker spawn: " + error); }
+  }
+}
+
+fn worker_args(mode: string) -> List[string] {
+  let a = List[string]();
+  push(ref a, G_WORK + "/worker");
+  push(ref a, mode);
+  return a;
+}
+
+fn pg_scalar(sql: string) -> string {
+  let a = List[string]();
+  push(ref a, "podman"); push(ref a, "exec"); push(ref a, G_PG);
+  push(ref a, "psql"); push(ref a, "-U"); push(ref a, "seed");
+  push(ref a, "-d"); push(ref a, "seed"); push(ref a, "-tAc"); push(ref a, sql);
+  let o = ""; let e = ""; let s = 0;
+  run_plain(a, "", ref o, ref e, ref s);
+  return strip_all_ws(o);
+}
+
+fn remove_if_exists(path: string) {
+  if file_exists(path) {
+    let ignored = remove(path);
+  }
+}
+
+fn run_single_worker(label: string, args: List[string], log_path: string,
+    ref out_log: string) {
+  let pid = 0;
+  spawn_worker(args, log_path, ref pid);
+  let rc = proc_wait_timeout(pid, 60000);
+  out_log = ts_read_or(log_path, "");
+  if rc != 0 {
+    print(tail_lines(out_log, 20));
+    fail(label + " failed");
+  }
+}
+
+fn run_claim_wave(label: string, now: int) -> int {
+  let barrier = G_WORK + "/barrier-" + label;
+  remove_if_exists(barrier);
+  let pids = List[int]();
+  let i = 1;
+  while i <= G_WORKERS {
+    let args = worker_args("claim");
+    push(ref args, str(now));
+    push(ref args, "60");
+    push(ref args, barrier);
+    let pid = 0;
+    spawn_worker(args, G_WORK + "/" + label + "-" + str(i) + ".log", ref pid);
+    push(ref pids, pid);
+    i = i + 1;
+  }
+  sleep_ms(500);
+  write_file(barrier, "");
+  i = 0;
+  while i < len(pids) {
+    let rc = proc_wait_timeout(get(ref pids, i), 60000);
+    if rc != 0 {
+      print(tail_lines(ts_read_or(
+        G_WORK + "/" + label + "-" + str(i + 1) + ".log", ""), 20));
+      fail("claim wave " + label + " had a failing worker");
+    }
+    i = i + 1;
+  }
+  let winners = 0;
+  i = 1;
+  while i <= G_WORKERS {
+    let line = text_trim(ts_read_or(
+      G_WORK + "/" + label + "-" + str(i) + ".log", ""));
+    if line == "claimed=1" { winners = winners + 1; }
+    else if line != "claimed=0" {
+      fail("claim wave " + label + " worker " + str(i) + " printed no result");
+    }
+    i = i + 1;
+  }
+  return winners;
+}
+
+fn run_cached_wave(label: string, now: int, token_path: string) {
+  let barrier = G_WORK + "/barrier-" + label;
+  remove_if_exists(barrier);
+  let pids = List[int]();
+  let i = 1;
+  while i <= G_WORKERS {
+    let args = worker_args("cached");
+    push(ref args, str(now));
+    push(ref args, "300");
+    push(ref args, "60");
+    push(ref args, barrier);
+    push(ref args, token_path);
+    let pid = 0;
+    spawn_worker(args, G_WORK + "/" + label + "-" + str(i) + ".log", ref pid);
+    push(ref pids, pid);
+    i = i + 1;
+  }
+  sleep_ms(400);
+  write_file(barrier, "");
+  i = 0;
+  while i < len(pids) {
+    let rc = proc_wait_timeout(get(ref pids, i), 60000);
+    if rc != 0 {
+      print(tail_lines(ts_read_or(
+        G_WORK + "/" + label + "-" + str(i + 1) + ".log", ""), 20));
+      fail("cached wave " + label + " had a failing worker");
+    }
+    i = i + 1;
+  }
+}
+
+fn main() {
+  G_WS = ts_detect_ws();
+  G_HERE = ts_detect_project(G_WS, "seed-web");
+  if len(G_WS) == 0 || len(G_HERE) == 0 { die("run from the Seed workspace"); }
+  G_SEED_LANG = ts_slash(env("SEED_LANG"));
+  if len(G_SEED_LANG) == 0 { G_SEED_LANG = G_WS + "/seed-lang"; }
+  G_SEEDC = ts_slash(env("SEEDC"));
+  if len(G_SEEDC) == 0 { G_SEEDC = G_SEED_LANG + "/.build/seedc"; }
+  let a = args();
+  let workers_text = "8";
+  if len(a) > 0 { workers_text = get(ref a, 0); }
+  if !all_digits(workers_text) || int(workers_text) < 4 || int(workers_text) > 64 {
+    fail("workers must be 4..64");
+  }
+  G_WORKERS = int(workers_text);
+  let image = ts_pg_image();
+  if ts_port_in_use(5432) {
+    fail("loopback port 5432 is in use; stop the owning service first");
+  }
+  if ts_port_in_use(G_FIXTURE_PORT) {
+    fail("loopback port " + str(G_FIXTURE_PORT) + " is in use; stop the owning service first");
+  }
+  mkdir_p(G_HERE + "/build");
+  G_RESULT = G_HERE + "/build/jwks-concurrency-latest.txt";
+  match fs_temp_dir("seedweb-jwks-concurrency-") {
+    Result.Ok(path) => { G_WORK = ts_slash(path); }
+    Result.Err(error) => { fail("cannot create work dir: " + error); }
+  }
+  G_CA = G_WORK + "/fixture/ca.pem";
+
+  print("jwks-concurrency: starting rotating-key OIDC fixture and PostgreSQL");
+  let fb_args = List[string]();
+  push(ref fb_args, G_SEEDC); push(ref fb_args, G_HERE + "/tools/oidc_fixture.sd");
+  push(ref fb_args, G_WORK + "/oidc-fixture");
+  let fbo = ""; let fbe = ""; let fbs = 0;
+  run_plain(fb_args, "", ref fbo, ref fbe, ref fbs);
+  if fbs != 0 { fail("fixture build failed: " + fbo + fbe); }
+  let fch = List[string]();
+  push(ref fch, "chmod"); push(ref fch, "+x"); push(ref fch, G_WORK + "/oidc-fixture");
+  let fco = ""; let fce = ""; let fcs = 0;
+  run_plain(fch, "", ref fco, ref fce, ref fcs);
+  if fcs != 0 { fail("chmod fixture failed: " + fco + fce); }
+  let fixture_log = G_WORK + "/fixture.log";
+  let fa = List[string]();
+  push(ref fa, G_WORK + "/oidc-fixture");
+  push(ref fa, G_WORK + "/fixture");
+  push(ref fa, str(G_FIXTURE_PORT));
+  push(ref fa, "web-app");
+  push(ref fa, "sub-linked");
+  let fo = proc_spawn_options_new();
+  fo.stdout = fixture_log;
+  fo.stderr = fixture_log;
+  match proc_spawn(fa, ref fo) {
+    Result.Ok(pid) => { G_FIXTURE_PID = pid; }
+    Result.Err(error) => { fail("OIDC fixture spawn: " + error); }
+  }
+  let ready = false;
+  let i = 0;
+  while i < 60 {
+    if file_exists(G_CA) {
+      let ca = List[string]();
+      push(ref ca, "curl"); push(ref ca, "-sk");
+      push(ref ca, "--resolve");
+      push(ref ca, "localhost:" + str(G_FIXTURE_PORT) + ":127.0.0.1");
+      push(ref ca, "-o"); push(ref ca, "/dev/null");
+      push(ref ca, "--max-time"); push(ref ca, "1");
+      push(ref ca, "https://localhost:" + str(G_FIXTURE_PORT) +
+        "/.well-known/openid-configuration");
+      if ts_run_status(ca) == 0 { ready = true; i = 60; }
+    }
+    if !ready { sleep_ms(250); }
+    i = i + 1;
+  }
+  if !ready {
+    print(ts_read_or(fixture_log, ""));
+    fail("OIDC fixture did not become ready");
+  }
+  let start_err = "";
+  if !ts_podman_start_pg(G_PG, image, 5432, ref start_err) { fail(start_err); }
+  if !ts_wait_pg(G_PG, "seed", "seed", 90) {
+    fail("PostgreSQL container did not become ready");
+  }
+
+  print("jwks-concurrency: building worker");
+  let build_args = List[string]();
+  push(ref build_args, G_SEEDC);
+  push(ref build_args, G_WS + "/seed-libs/web_auth_oidc/tests/oidc_jwks_claim_worker.sd");
+  push(ref build_args, G_WORK + "/worker");
+  let bo = ""; let be = ""; let bs = 0;
+  run_plain(build_args, G_HERE, ref bo, ref be, ref bs);
+  if bs != 0 { fail("worker build failed: " + bo + be); }
+  let ch = List[string]();
+  push(ref ch, "chmod"); push(ref ch, "+x"); push(ref ch, G_WORK + "/worker");
+  let cho = ""; let che = ""; let chs = 0;
+  run_plain(ch, "", ref cho, ref che, ref chs);
+  if chs != 0 { fail("chmod worker failed: " + cho + che); }
+  let setup_log = "";
+  let setup_args = worker_args("setup");
+  run_single_worker("setup", setup_args, G_WORK + "/setup.log", ref setup_log);
+  if !text_contains(setup_log, "setup ok") { fail("setup did not report ok"); }
+
+  print("jwks-concurrency: racing " + str(G_WORKERS) + " refresh claims (fresh row)");
+  let w1 = run_claim_wave("fresh", 2000);
+  if w1 != 1 { fail("fresh claim wave winners=" + str(w1) + " (expected 1)"); }
+  print("jwks-concurrency: racing inside the 60s cooldown");
+  let w2 = run_claim_wave("cooldown", 2030);
+  if w2 != 0 { fail("cooldown claim wave winners=" + str(w2) + " (expected 0)"); }
+  print("jwks-concurrency: racing after the cooldown elapsed");
+  let w3 = run_claim_wave("postcooldown", 2060);
+  if w3 != 1 { fail("post-cooldown claim wave winners=" + str(w3) + " (expected 1)"); }
+  let w4 = run_claim_wave("recooldown", 2061);
+  if w4 != 0 { fail("re-cooldown claim wave winners=" + str(w4) + " (expected 0)"); }
+
+  print("jwks-concurrency: minting initial kid1 ID token and seeding cache");
+  let token1 = G_WORK + "/token1.txt";
+  mint_token("verifier-one-0123456789", "nonce-one", false, token1);
+  if stat(token1) != 0 || len(ts_read_or(token1, "")) == 0 {
+    fail("token1 minting failed");
+  }
+  let kid1 = token_kid(token1);
+  let setup2_log = "";
+  let setup2_args = worker_args("setup");
+  run_single_worker("second setup", setup2_args, G_WORK + "/setup2.log", ref setup2_log);
+  let seed_log = G_WORK + "/seed.log";
+  let seed_barrier = G_WORK + "/barrier-seed";
+  remove_if_exists(seed_barrier);
+  let seed_args = worker_args("cached");
+  push(ref seed_args, "3000"); push(ref seed_args, "300"); push(ref seed_args, "60");
+  push(ref seed_args, seed_barrier); push(ref seed_args, token1);
+  let seed_pid = 0;
+  spawn_worker(seed_args, seed_log, ref seed_pid);
+  sleep_ms(300);
+  write_file(seed_barrier, "");
+  let seed_rc = proc_wait_timeout(seed_pid, 60000);
+  if seed_rc != 0 {
+    print(tail_lines(ts_read_or(seed_log, ""), 20));
+    fail("seed cached call failed");
+  }
+  if text_trim(ts_read_or(seed_log, "")) != "cached rc=1 has_kid=1" {
+    print(tail_lines(ts_read_or(seed_log, ""), 20));
+    print(tail_lines(ts_read_or(fixture_log, ""), 20));
+    fail("initial JWKS cache fetch did not verify kid1");
+  }
+
+  print("jwks-concurrency: rotating fixture key and minting kid2 ID token");
+  let token2 = G_WORK + "/token2.txt";
+  mint_token("verifier-two-0123456789", "nonce-two", true, token2);
+  if stat(token2) != 0 || len(ts_read_or(token2, "")) == 0 {
+    fail("token2 minting failed");
+  }
+  let kid2 = token_kid(token2);
+  if kid1 == kid2 { fail("fixture rotation did not change kid (" + kid1 + ")"); }
+
+  print("jwks-concurrency: concurrent rotated-kid calls inside cooldown fail closed");
+  run_cached_wave("rotated-cooldown", 3010, token2);
+  let yes = 0;
+  let no = 0;
+  i = 1;
+  while i <= G_WORKERS {
+    let line = text_trim(ts_read_or(
+      G_WORK + "/rotated-cooldown-" + str(i) + ".log", ""));
+    if line == "cached rc=1 has_kid=0" { no = no + 1; }
+    else if line == "cached rc=1 has_kid=1" { yes = yes + 1; }
+    else { fail("rotated-cooldown worker " + str(i) + " unexpected: " + line); }
+    i = i + 1;
+  }
+  if yes != 0 || no != G_WORKERS {
+    fail("rotated kid was accepted inside cooldown (yes=" + str(yes) +
+      " no=" + str(no) + ")");
+  }
+  let cooldown_no = no;
+
+  print("jwks-concurrency: concurrent rotated-kid calls after cooldown refresh once");
+  run_cached_wave("rotated-refresh", 3060, token2);
+  yes = 0;
+  no = 0;
+  i = 1;
+  while i <= G_WORKERS {
+    let line = text_trim(ts_read_or(
+      G_WORK + "/rotated-refresh-" + str(i) + ".log", ""));
+    if line == "cached rc=1 has_kid=0" { no = no + 1; }
+    else if line == "cached rc=1 has_kid=1" { yes = yes + 1; }
+    else { fail("rotated-refresh worker " + str(i) + " unexpected: " + line); }
+    i = i + 1;
+  }
+  if yes < 1 || yes + no != G_WORKERS {
+    fail("rotated refresh did not converge (yes=" + str(yes) + " no=" + str(no) + ")");
+  }
+  let claim_at = pg_scalar("select refresh_started_at from seedweb_oidc_jwks_cache limit 1");
+  let has_key2 = pg_scalar("select position('\"kid\":\"" + kid2 +
+    "\"' in jwks_json) > 0 from seedweb_oidc_jwks_cache limit 1");
+  if claim_at != "3060" {
+    fail("winner claim timestamp is '" + claim_at + "' (expected 3060)");
+  }
+  if has_key2 != "t" { fail("cache does not hold rotated kid " + kid2); }
+
+  let after_log = G_WORK + "/after.log";
+  let after_barrier = G_WORK + "/barrier-after";
+  remove_if_exists(after_barrier);
+  let after_args = worker_args("cached");
+  push(ref after_args, "3061"); push(ref after_args, "300"); push(ref after_args, "60");
+  push(ref after_args, after_barrier); push(ref after_args, token2);
+  let after_pid = 0;
+  spawn_worker(after_args, after_log, ref after_pid);
+  sleep_ms(200);
+  write_file(after_barrier, "");
+  let after_rc = proc_wait_timeout(after_pid, 60000);
+  if after_rc != 0 {
+    print(tail_lines(ts_read_or(after_log, ""), 20));
+    fail("post-refresh cached call failed");
+  }
+  if text_trim(ts_read_or(after_log, "")) != "cached rc=1 has_kid=1" {
+    print(tail_lines(ts_read_or(after_log, ""), 20));
+    fail("post-refresh cached call did not verify kid2");
+  }
+
+  print("jwks-concurrency: expired cache with provider unreachable fails closed");
+  let ignored_k = proc_kill(G_FIXTURE_PID, 15);
+  let ignored_w = proc_wait_timeout(G_FIXTURE_PID, 1000);
+  G_FIXTURE_PID = 0;
+  let exp_log = G_WORK + "/expired.log";
+  let exp_barrier = G_WORK + "/barrier-expired";
+  remove_if_exists(exp_barrier);
+  let exp_args = worker_args("cached");
+  push(ref exp_args, "4000"); push(ref exp_args, "300"); push(ref exp_args, "60");
+  push(ref exp_args, exp_barrier); push(ref exp_args, token2);
+  let exp_pid = 0;
+  spawn_worker(exp_args, exp_log, ref exp_pid);
+  sleep_ms(200);
+  write_file(exp_barrier, "");
+  let exp_rc = proc_wait_timeout(exp_pid, 60000);
+  if exp_rc != 0 {
+    print(tail_lines(ts_read_or(exp_log, ""), 20));
+    fail("expired fail-closed call failed");
+  }
+  if text_trim(ts_read_or(exp_log, "")) != "cached rc=0 has_kid=0" {
+    print(tail_lines(ts_read_or(exp_log, ""), 20));
+    fail("expired unreachable JWKS did not fail closed");
+  }
+
+  let record = "jwks-concurrency " + ts_now_iso() + "\n" +
+    "workers=" + str(G_WORKERS) + "\n" +
+    "fresh_claim_winners=" + str(w1) + " cooldown_winners=" + str(w2) +
+    " postcooldown_winners=" + str(w3) + " recooldown_winners=" + str(w4) + "\n" +
+    "keys=kid1:" + kid1 + " kid2:" + kid2 + "\n" +
+    "rotated_cooldown=fail_closed:" + str(cooldown_no) + "/" + str(G_WORKERS) +
+    " refresh_claim_at=" + claim_at + " key2_stored=yes\n" +
+    "rotated_refresh=concurrent_clean yes=" + str(yes) + " stale=" + str(no) +
+    " post_refresh_ok=1\n" +
+    "expired_provider_down=rc0_fail_closed\n" +
+    "result=ok\n";
+  write_file(G_RESULT, record);
+  print(text_trim(record));
+  cleanup();
+  print("jwks-concurrency: ok");
+}

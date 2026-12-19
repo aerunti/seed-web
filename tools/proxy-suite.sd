@@ -1,0 +1,1208 @@
+#!/usr/bin/env seed
+// Full reverse-proxy scenario suite for SeedWeb (replaces proxy-suite.sd):
+// runs health, login/CSRF/logout, IPv6, limits, reload-inflight, TLS load,
+// backend-down/recovery and proxy-chain scenarios through usher, nginx,
+// Apache httpd and Caddy with the reference configs in proxy/.
+
+import "std.os";
+import "support/test_support.sd";
+
+let G_HERE = "";
+let G_WS = "";
+let G_SEED_LANG = "";
+let G_SEEDC = "";
+let G_USHER = "";
+let G_PG = "seedweb-suite-pg";
+let G_NGINX = "seedweb-suite-nginx";
+let G_APACHE = "seedweb-suite-apache";
+let G_CADDY = "seedweb-suite-caddy";
+let G_CHAIN_INNER = "seedweb-suite-chain-inner";
+let G_CHAIN_EDGE = "seedweb-suite-chain-edge";
+let G_APP_PORT = 18181;
+let G_WORK = "";
+let G_RESULT = "";
+let G_RESULT_TEXT = "";
+let G_APP_PID = 0;
+let G_USHER_PID = 0;
+let G_USHER6_PID = 0;
+let G_PASSWORD = "proxy-suite-pass";
+let G_PGPASS = "";
+let G_RESOLVE_HOST = "";
+let G_RESOLVE_PORT = "";
+let G_BIG_HEADER = "";
+let G_PROBE = "";
+
+fn cleanup() {
+  if G_APP_PID > 0 {
+    let ignored = proc_kill(G_APP_PID, 9);
+    let ignored_w = proc_wait_timeout(G_APP_PID, 500);
+    G_APP_PID = 0;
+  }
+  if G_USHER_PID > 0 {
+    let ignored_u = proc_kill(G_USHER_PID, 9);
+    let ignored_uw = proc_wait_timeout(G_USHER_PID, 500);
+    G_USHER_PID = 0;
+  }
+  if G_USHER6_PID > 0 {
+    let ignored_u6 = proc_kill(G_USHER6_PID, 9);
+    let ignored_u6w = proc_wait_timeout(G_USHER6_PID, 500);
+    G_USHER6_PID = 0;
+  }
+  ts_podman_rm(G_PG);
+  ts_podman_rm(G_NGINX);
+  ts_podman_rm(G_APACHE);
+  ts_podman_rm(G_CADDY);
+  ts_podman_rm(G_CHAIN_INNER);
+  ts_podman_rm(G_CHAIN_EDGE);
+  if len(G_WORK) > 0 {
+    let ignored_rm = ts_rm_rf(G_WORK);
+    G_WORK = "";
+  }
+}
+
+fn fail(msg: string) {
+  print("proxy-suite: FAIL - " + msg);
+  cleanup();
+  exit(1);
+}
+
+fn mkdir_p(path: string) {
+  if len(path) == 0 || fs_is_dir(path) { return; }
+  if file_exists(path) { return; }
+  let parent = ts_parent(path);
+  if len(parent) > 0 && parent != path { mkdir_p(parent); }
+  let ignored = fs_mkdir(path);
+}
+
+fn contains_at(text: string, pos: int, lit: string) -> bool {
+  if pos < 0 || pos + len(lit) > len(text) { return false; }
+  let i = 0;
+  while i < len(lit) {
+    if byte_at(text, pos + i) != byte_at(lit, i) { return false; }
+    i = i + 1;
+  }
+  return true;
+}
+
+fn starts_with(text: string, prefix: string) -> bool {
+  return contains_at(text, 0, prefix);
+}
+
+fn replace_all_str(text: string, from: string, to: string) -> string {
+  let out = Buf();
+  let i = 0;
+  while i < len(text) {
+    if contains_at(text, i, from) {
+      let j = 0;
+      while j < len(to) { append_u8(ref out, byte_at(to, j)); j = j + 1; }
+      i = i + len(from);
+    } else {
+      append_u8(ref out, byte_at(text, i));
+      i = i + 1;
+    }
+  }
+  return str(bytes(out));
+}
+
+fn split_lines(text: string, ref out: List[string]) {
+  let start = 0;
+  let i = 0;
+  while i < len(text) {
+    if byte_at(text, i) == 10 {
+      let end = i;
+      if end > start && byte_at(text, end - 1) == 13 { end = end - 1; }
+      push(ref out, text[start .. end]);
+      start = i + 1;
+    }
+    i = i + 1;
+  }
+  if start < len(text) {
+    let end = len(text);
+    if end > start && byte_at(text, end - 1) == 13 { end = end - 1; }
+    push(ref out, text[start .. end]);
+  }
+}
+
+fn to_lower(text: string) -> string {
+  let b = Buf();
+  let i = 0;
+  while i < len(text) {
+    let c = byte_at(text, i);
+    if c >= 65 && c <= 90 { c = c + 32; }
+    append_u8(ref b, c);
+    i = i + 1;
+  }
+  return str(bytes(b));
+}
+
+fn tail_lines(text: string, max_lines: int) -> string {
+  let count = 0;
+  let i = len(text) - 1;
+  while i >= 0 && count <= max_lines {
+    if byte_at(text, i) == 10 { count = count + 1; }
+    i = i - 1;
+  }
+  if i < 0 { return text; }
+  return text[i + 1 .. len(text)];
+}
+
+fn repeat_a(count: int) -> string {
+  let b = Buf();
+  let i = 0;
+  while i < count { append_u8(ref b, 97); i = i + 1; }
+  return str(bytes(b));
+}
+
+fn run_plain(args: List[string], cwd: string, ref out: string, ref err: string,
+    ref status: int) {
+  let o = proc_options_new();
+  o.cwd = cwd;
+  let r = proc_capture(args, ref o);
+  out = r.stdout;
+  err = r.stderr;
+  status = r.status;
+}
+
+fn run_ok_shell(cmd: string, label: string) {
+  let a = List[string]();
+  push(ref a, "sh"); push(ref a, "-c"); push(ref a, cmd);
+  let o = ""; let e = ""; let s = 0;
+  run_plain(a, "", ref o, ref e, ref s);
+  if s != 0 { fail(label + " failed: " + o + e); }
+}
+
+fn add_resolve(ref args: List[string]) {
+  if len(G_RESOLVE_PORT) > 0 {
+    let a = List[string]();
+    push(ref a, "--resolve");
+    push(ref a, G_RESOLVE_HOST + ":" + G_RESOLVE_PORT + ":127.0.0.1");
+    let i = 0;
+    while i < len(args) { push(ref a, get(ref args, i)); i = i + 1; }
+    args = a;
+  }
+}
+
+fn curl_run(extra: List[string], ref out: string, ref err: string,
+    ref status: int) {
+  let a = List[string]();
+  push(ref a, "curl");
+  if len(G_RESOLVE_PORT) > 0 {
+    push(ref a, "--resolve");
+    push(ref a, G_RESOLVE_HOST + ":" + G_RESOLVE_PORT + ":127.0.0.1");
+  }
+  let i = 0;
+  while i < len(extra) { push(ref a, get(ref extra, i)); i = i + 1; }
+  run_plain(a, "", ref out, ref err, ref status);
+}
+
+fn curl_plain(extra: List[string], ref out: string, ref err: string,
+    ref status: int) {
+  let a = List[string]();
+  push(ref a, "curl");
+  let i = 0;
+  while i < len(extra) { push(ref a, get(ref extra, i)); i = i + 1; }
+  run_plain(a, "", ref out, ref err, ref status);
+}
+
+fn curl_code_extra(prefix: List[string], url: string, ref out_code: string) -> int {
+  let a = List[string]();
+  let i = 0;
+  while i < len(prefix) { push(ref a, get(ref prefix, i)); i = i + 1; }
+  push(ref a, "-s"); push(ref a, "-k");
+  push(ref a, "-o"); push(ref a, "/dev/null");
+  push(ref a, "-w"); push(ref a, "%{http_code}");
+  push(ref a, url);
+  let o = ""; let e = ""; let s = 0;
+  curl_run(a, ref o, ref e, ref s);
+  out_code = text_trim(o);
+  return s;
+}
+
+fn http_code(url: string) -> string {
+  let pre = List[string]();
+  push(ref pre, "--max-time"); push(ref pre, "10");
+  let code = "";
+  let ignored = curl_code_extra(pre, url, ref code);
+  return code;
+}
+
+fn wait_http(url: string, attempts: int) -> bool {
+  let i = 0;
+  while i < attempts {
+    let a = List[string]();
+    push(ref a, "curl"); push(ref a, "-s"); push(ref a, "-o");
+    push(ref a, "/dev/null"); push(ref a, "--max-time"); push(ref a, "2");
+    push(ref a, url);
+    if ts_run_status(a) == 0 { return true; }
+    sleep_ms(250);
+    i = i + 1;
+  }
+  return false;
+}
+
+fn wait_proxy(port: int) -> bool {
+  let i = 0;
+  while i < 60 {
+    let a = List[string]();
+    push(ref a, G_PROBE);
+    push(ref a, "wait");
+    push(ref a, str(port));
+    push(ref a, "1");
+    if ts_run_status(a) == 0 { return true; }
+    sleep_ms(250);
+    i = i + 1;
+  }
+  return false;
+}
+
+fn wait_code(base: string, expected: List[string], ref out_code: string) -> bool {
+  let i = 0;
+  let code = "";
+  while i < 40 {
+    let a = List[string]();
+    push(ref a, "-sk"); push(ref a, "--max-time"); push(ref a, "3");
+    push(ref a, "-o"); push(ref a, "/dev/null");
+    push(ref a, "-w"); push(ref a, "%{http_code}");
+    push(ref a, base + "/health/live");
+    let o = ""; let e = ""; let s = 0;
+    curl_run(a, ref o, ref e, ref s);
+    code = text_trim(o);
+    let j = 0;
+    while j < len(expected) {
+      if code == get(ref expected, j) {
+        out_code = code;
+        return true;
+      }
+      j = j + 1;
+    }
+    sleep_ms(250);
+    i = i + 1;
+  }
+  out_code = code;
+  return false;
+}
+
+fn header_location(path: string) -> string {
+  let lines = List[string]();
+  split_lines(ts_read_or(path, ""), ref lines);
+  let i = 0;
+  while i < len(lines) {
+    let lower = to_lower(get(ref lines, i));
+    if starts_with(lower, "location:") {
+      let line = get(ref lines, i);
+      let colon = text_find(line, ":");
+      if colon < 0 { return ""; }
+      return text_trim(line[colon + 1 .. len(line)]);
+    }
+    i = i + 1;
+  }
+  return "";
+}
+
+fn headers_has_secure_cookie(path: string) -> bool {
+  let lines = List[string]();
+  split_lines(ts_read_or(path, ""), ref lines);
+  let i = 0;
+  while i < len(lines) {
+    let lower = to_lower(get(ref lines, i));
+    if starts_with(lower, "set-cookie:") && text_contains(lower, "secure") {
+      return true;
+    }
+    i = i + 1;
+  }
+  return false;
+}
+
+fn csrf_from_login(path: string) -> string {
+  let html = ts_read_or(path, "");
+  let marker = "name=csrf value='";
+  let at = text_find(html, marker);
+  if at < 0 { return ""; }
+  let start = at + len(marker);
+  let end = start;
+  while end < len(html) && byte_at(html, end) != 39 { end = end + 1; }
+  if end <= start { return ""; }
+  return html[start .. end];
+}
+
+fn csrf_from_home(path: string) -> string {
+  let html = ts_read_or(path, "");
+  let marker = "name=csrf value=";
+  let at = text_find(html, marker);
+  if at < 0 { return ""; }
+  let start = at + len(marker);
+  let end = start;
+  while end < len(html) && byte_at(html, end) != 32 && byte_at(html, end) != 62 {
+    end = end + 1;
+  }
+  if end <= start { return ""; }
+  return html[start .. end];
+}
+
+fn proc_hwm_mib(pid: int, field: string) -> int {
+  let text = ts_read_or("/proc/" + str(pid) + "/status", "");
+  let lines = List[string]();
+  split_lines(text, ref lines);
+  let i = 0;
+  while i < len(lines) {
+    let line = get(ref lines, i);
+    if starts_with(line, field) {
+      let p = len(field);
+      while p < len(line) && (byte_at(line, p) == 32 || byte_at(line, p) == 9) {
+        p = p + 1;
+      }
+      let q = p;
+      while q < len(line) && byte_at(line, q) >= 48 && byte_at(line, q) <= 57 {
+        q = q + 1;
+      }
+      if q > p { return int(line[p .. q]) / 1024; }
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+
+fn proxy_mem(label: string) -> string {
+  if label == "usher" {
+    if G_USHER_PID <= 0 { return "unavailable"; }
+    let text = ts_read_or("/proc/" + str(G_USHER_PID) + "/status", "");
+    if len(text) == 0 { return "unavailable"; }
+    return str(proc_hwm_mib(G_USHER_PID, "VmHWM:")) + "MiB";
+  }
+  let name = G_NGINX;
+  if label == "apache" { name = G_APACHE; }
+  else if label == "caddy" { name = G_CADDY; }
+  let a = List[string]();
+  push(ref a, "podman"); push(ref a, "stats"); push(ref a, "--no-stream");
+  push(ref a, "--format"); push(ref a, "{{.MemUsage}}"); push(ref a, name);
+  let o = ""; let e = ""; let s = 0;
+  run_plain(a, "", ref o, ref e, ref s);
+  if s != 0 || len(text_trim(o)) == 0 { return "unavailable"; }
+  return text_trim(o);
+}
+
+fn extract_metric(metrics: string, key: string) -> int {
+  let toks = List[string]();
+  ts_split_ws(metrics, ref toks);
+  let prefix = key + "=";
+  let i = 0;
+  while i < len(toks) {
+    let tok = get(ref toks, i);
+    if starts_with(tok, prefix) {
+      let p = len(prefix);
+      let b = Buf();
+      while p < len(tok) {
+        let c = byte_at(tok, p);
+        if c < 48 || c > 57 { break; }
+        append_u8(ref b, c);
+        p = p + 1;
+      }
+      if p > len(prefix) { return int(str(bytes(b))); }
+      return 0 - 1;
+    }
+    i = i + 1;
+  }
+  return 0 - 1;
+}
+
+fn config_base(label: string) -> string {
+  if label == "apache" { return "httpd"; }
+  if label == "caddy" { return "Caddyfile"; }
+  return label;
+}
+
+fn activate_config(label: string, source: string) {
+  let text = read_file(source);
+  if label == "usher" { write_file(G_WORK + "/usher.conf", text); }
+  else if label == "nginx" { write_file(G_WORK + "/nginx.conf", text); }
+  else if label == "apache" { write_file(G_WORK + "/httpd.conf", text); }
+  else if label == "caddy" { write_file(G_WORK + "/Caddyfile", text); }
+}
+
+fn make_dead_config(live: string, dead: string) {
+  let text = read_file(live);
+  if !text_contains(text, "18181") {
+    fail("live config has no backend port 18181");
+  }
+  write_file(dead, replace_all_str(text, "18181", "18199"));
+}
+
+fn podman_run(args: List[string], label: string) {
+  let o = ""; let e = ""; let s = 0;
+  run_plain(args, "", ref o, ref e, ref s);
+  if s != 0 { fail(label + ": " + o + e); }
+}
+
+fn podman_logs(name: string, max_lines: int) -> string {
+  let a = List[string]();
+  push(ref a, "podman"); push(ref a, "logs"); push(ref a, name);
+  let o = ""; let e = ""; let s = 0;
+  run_plain(a, "", ref o, ref e, ref s);
+  return tail_lines(o + e, max_lines);
+}
+
+fn append_result(line: string) {
+  G_RESULT_TEXT = G_RESULT_TEXT + line + "\n";
+  write_file(G_RESULT, G_RESULT_TEXT);
+  print(line);
+}
+
+fn load_body_limit(label: string, base: string) {
+  let a = List[string]();
+  push(ref a, "--max-time"); push(ref a, "15");
+  push(ref a, "-o"); push(ref a, "/dev/null");
+  push(ref a, "-w"); push(ref a, "%{http_code}");
+  push(ref a, "-X"); push(ref a, "POST");
+  push(ref a, "-H"); push(ref a, "Content-Type: application/x-www-form-urlencoded");
+  push(ref a, "--data-binary"); push(ref a, "@" + G_WORK + "/big.body");
+  push(ref a, base + "/login");
+  let o = ""; let e = ""; let s = 0;
+  curl_run(a, ref o, ref e, ref s);
+  let code = text_trim(o);
+  if code == "413" || code == "400" {
+    print("proxy-suite: " + label + " oversized body rejected (" + code + ")");
+  } else if code == "000" {
+    let live = http_code(base + "/health/live");
+    if live != "200" { fail(label + " unhealthy after oversized body"); }
+    print("proxy-suite: " + label + " oversized body rejected (connection closed, 000)");
+  } else {
+    fail(label + " oversized body returned " + code + " (expected 413/400/close)");
+  }
+}
+
+fn login_ipv6(label: string, port: int) {
+  let jar = G_WORK + "/jar-v6-" + label + ".txt";
+  let resolve = "localhost:" + str(port) + ":[::1]";
+  let hdr = G_WORK + "/" + label + "-v6-login.hdr";
+  let body = G_WORK + "/" + label + "-v6-login.body";
+  let base = "https://localhost:" + str(port);
+  let a = List[string]();
+  push(ref a, "-sk"); push(ref a, "--max-time"); push(ref a, "10");
+  push(ref a, "--resolve"); push(ref a, resolve);
+  push(ref a, "-c"); push(ref a, jar);
+  push(ref a, "-D"); push(ref a, hdr);
+  push(ref a, "-o"); push(ref a, body);
+  push(ref a, "-w"); push(ref a, "%{http_code}");
+  push(ref a, base + "/login");
+  let o = ""; let e = ""; let s = 0;
+  curl_plain(a, ref o, ref e, ref s);
+  let code = text_trim(o);
+  if code != "200" { fail(label + " IPv6 GET /login returned " + code); }
+  if !headers_has_secure_cookie(hdr) {
+    fail(label + " IPv6 login CSRF cookie is not marked Secure");
+  }
+  let csrf = csrf_from_login(body);
+  if len(csrf) == 0 { fail(label + " IPv6 login page has no CSRF token"); }
+  let p = List[string]();
+  push(ref p, "-sk"); push(ref p, "--max-time"); push(ref p, "10");
+  push(ref p, "--resolve"); push(ref p, resolve);
+  push(ref p, "-b"); push(ref p, jar);
+  push(ref p, "-c"); push(ref p, jar);
+  push(ref p, "-o"); push(ref p, "/dev/null");
+  push(ref p, "-w"); push(ref p, "%{http_code}");
+  push(ref p, "-X"); push(ref p, "POST");
+  push(ref p, "-H"); push(ref p, "Content-Type: application/x-www-form-urlencoded");
+  push(ref p, "--data-urlencode"); push(ref p, "csrf=" + csrf);
+  push(ref p, "--data-urlencode"); push(ref p, "email=admin@example.test");
+  push(ref p, "--data-urlencode"); push(ref p, "password=" + G_PASSWORD);
+  push(ref p, base + "/login");
+  o = ""; e = ""; s = 0;
+  curl_plain(p, ref o, ref e, ref s);
+  code = text_trim(o);
+  if code != "303" { fail(label + " IPv6 valid login returned " + code); }
+  print("proxy-suite: " + label + " IPv6 trusted-peer client login ok");
+}
+
+fn scenarios(label: string, port: int, base: string, reload_cmd: string) {
+  let jar = G_WORK + "/jar-" + label + ".txt";
+  let login_hdr = G_WORK + "/" + label + "-login.hdr";
+  let login_body = G_WORK + "/" + label + "-login.body";
+  let post_hdr = G_WORK + "/" + label + "-post.hdr";
+  let home_body = G_WORK + "/" + label + "-home.body";
+  let out_body = G_WORK + "/" + label + "-out.body";
+  let after_body = G_WORK + "/" + label + "-after.body";
+  let a = List[string]();
+  let o = ""; let e = ""; let s = 0;
+
+  print("proxy-suite: " + label + " health live/ready");
+  let code = http_code(base + "/health/live");
+  if code != "200" { fail(label + " /health/live returned " + code); }
+  code = http_code(base + "/health/ready");
+  if code != "200" { fail(label + " /health/ready returned " + code); }
+
+  print("proxy-suite: " + label + " login/CSRF flow");
+  a = List[string]();
+  push(ref a, "-sk"); push(ref a, "--max-time"); push(ref a, "10");
+  push(ref a, "-c"); push(ref a, jar);
+  push(ref a, "-D"); push(ref a, login_hdr);
+  push(ref a, "-o"); push(ref a, login_body);
+  push(ref a, "-w"); push(ref a, "%{http_code}");
+  push(ref a, base + "/login");
+  o = ""; e = ""; s = 0;
+  curl_run(a, ref o, ref e, ref s);
+  code = text_trim(o);
+  if code != "200" { fail(label + " GET /login returned " + code); }
+  if !headers_has_secure_cookie(login_hdr) {
+    fail(label + " login CSRF cookie is not marked Secure");
+  }
+  let csrf = csrf_from_login(login_body);
+  if len(csrf) == 0 { fail(label + " login page has no CSRF token"); }
+  a = List[string]();
+  push(ref a, "-sk"); push(ref a, "--max-time"); push(ref a, "10");
+  push(ref a, "-b"); push(ref a, jar);
+  push(ref a, "-c"); push(ref a, jar);
+  push(ref a, "-o"); push(ref a, "/dev/null");
+  push(ref a, "-w"); push(ref a, "%{http_code}");
+  push(ref a, "-X"); push(ref a, "POST");
+  push(ref a, "-H"); push(ref a, "Content-Type: application/x-www-form-urlencoded");
+  push(ref a, "--data-urlencode"); push(ref a, "csrf=wrong-token");
+  push(ref a, "--data-urlencode"); push(ref a, "email=admin@example.test");
+  push(ref a, "--data-urlencode"); push(ref a, "password=" + G_PASSWORD);
+  push(ref a, base + "/login");
+  o = ""; e = ""; s = 0;
+  curl_run(a, ref o, ref e, ref s);
+  code = text_trim(o);
+  if code != "403" { fail(label + " wrong CSRF login returned " + code); }
+  a = List[string]();
+  push(ref a, "-sk"); push(ref a, "--max-time"); push(ref a, "10");
+  push(ref a, "-b"); push(ref a, jar);
+  push(ref a, "-c"); push(ref a, jar);
+  push(ref a, "-H"); push(ref a, "X-Forwarded-Host: evil.example");
+  push(ref a, "-H"); push(ref a, "X-Forwarded-Proto: http");
+  push(ref a, "-D"); push(ref a, post_hdr);
+  push(ref a, "-o"); push(ref a, "/dev/null");
+  push(ref a, "-w"); push(ref a, "%{http_code}");
+  push(ref a, "-X"); push(ref a, "POST");
+  push(ref a, "-H"); push(ref a, "Content-Type: application/x-www-form-urlencoded");
+  push(ref a, "--data-urlencode"); push(ref a, "csrf=" + csrf);
+  push(ref a, "--data-urlencode"); push(ref a, "email=admin@example.test");
+  push(ref a, "--data-urlencode"); push(ref a, "password=" + G_PASSWORD);
+  push(ref a, base + "/login");
+  o = ""; e = ""; s = 0;
+  curl_run(a, ref o, ref e, ref s);
+  code = text_trim(o);
+  if code != "303" { fail(label + " valid login returned " + code); }
+  if header_location(post_hdr) != "/" {
+    fail(label + " login redirect is not the relative / location");
+  }
+  if !headers_has_secure_cookie(post_hdr) {
+    fail(label + " login session cookie is not marked Secure");
+  }
+  a = List[string]();
+  push(ref a, "-sk"); push(ref a, "--max-time"); push(ref a, "10");
+  push(ref a, "-b"); push(ref a, jar);
+  push(ref a, "-c"); push(ref a, jar);
+  push(ref a, "-o"); push(ref a, home_body);
+  push(ref a, "-w"); push(ref a, "%{http_code}");
+  push(ref a, base + "/");
+  o = ""; e = ""; s = 0;
+  curl_run(a, ref o, ref e, ref s);
+  code = text_trim(o);
+  if code != "200" { fail(label + " signed-in home returned " + code); }
+  if !text_contains(ts_read_or(home_body, ""), "Sair") {
+    fail(label + " signed-in home has no logout form");
+  }
+  a = List[string]();
+  push(ref a, "-sk"); push(ref a, "--max-time"); push(ref a, "10");
+  push(ref a, "-b"); push(ref a, jar);
+  push(ref a, "-o"); push(ref a, "/dev/null");
+  push(ref a, "-w"); push(ref a, "%{http_code}");
+  push(ref a, base + "/demandas");
+  o = ""; e = ""; s = 0;
+  curl_run(a, ref o, ref e, ref s);
+  code = text_trim(o);
+  if code != "200" { fail(label + " signed-in /demandas returned " + code); }
+  csrf = csrf_from_home(home_body);
+  if len(csrf) == 0 { fail(label + " signed-in home has no CSRF token"); }
+  a = List[string]();
+  push(ref a, "-sk"); push(ref a, "--max-time"); push(ref a, "10");
+  push(ref a, "-b"); push(ref a, jar);
+  push(ref a, "-c"); push(ref a, jar);
+  push(ref a, "-o"); push(ref a, out_body);
+  push(ref a, "-w"); push(ref a, "%{http_code}");
+  push(ref a, "-X"); push(ref a, "POST");
+  push(ref a, "-H"); push(ref a, "Content-Type: application/x-www-form-urlencoded");
+  push(ref a, "--data-urlencode"); push(ref a, "csrf=" + csrf);
+  push(ref a, base + "/logout");
+  o = ""; e = ""; s = 0;
+  curl_run(a, ref o, ref e, ref s);
+  code = text_trim(o);
+  if code != "200" { fail(label + " logout returned " + code); }
+  if !text_contains(ts_read_or(out_body, ""), "Sessao encerrada") {
+    fail(label + " logout page missing confirmation");
+  }
+  a = List[string]();
+  push(ref a, "-sk"); push(ref a, "--max-time"); push(ref a, "10");
+  push(ref a, "-b"); push(ref a, jar);
+  push(ref a, "-o"); push(ref a, after_body);
+  push(ref a, "-w"); push(ref a, "%{http_code}");
+  push(ref a, base + "/");
+  o = ""; e = ""; s = 0;
+  curl_run(a, ref o, ref e, ref s);
+  code = text_trim(o);
+  if code != "200" { fail(label + " guest home after logout returned " + code); }
+  if !text_contains(ts_read_or(after_body, ""), "Entrar") {
+    fail(label + " logout did not clear the session");
+  }
+
+  if label != "usher" {
+    print("proxy-suite: " + label + " IPv6 client via trusted proxy");
+    login_ipv6(label, port);
+  }
+
+  print("proxy-suite: " + label + " limits");
+  a = List[string]();
+  push(ref a, "-sk"); push(ref a, "--max-time"); push(ref a, "15");
+  push(ref a, "-o"); push(ref a, "/dev/null");
+  push(ref a, "-w"); push(ref a, "%{http_code}");
+  push(ref a, "-H"); push(ref a, "X-Oversized: " + G_BIG_HEADER);
+  push(ref a, base + "/health/live");
+  o = ""; e = ""; s = 0;
+  curl_run(a, ref o, ref e, ref s);
+  let header_code = text_trim(o);
+  if header_code == "400" || header_code == "413" || header_code == "414" ||
+     header_code == "431" {
+    print("proxy-suite: " + label + " oversized header rejected (" + header_code + ")");
+  } else if header_code == "000" {
+    let live_after = http_code(base + "/health/live");
+    if live_after != "200" { fail(label + " unhealthy after oversized header"); }
+    print("proxy-suite: " + label + " oversized header rejected (connection closed, 000)");
+  } else {
+    fail(label + " oversized header returned " + header_code +
+      " (expected 4xx limit status or close)");
+  }
+  load_body_limit(label, base);
+
+  print("proxy-suite: " + label + " reload with in-flight request");
+  let probe = List[string]();
+  push(ref probe, G_PROBE);
+  push(ref probe, "inflight");
+  push(ref probe, str(port));
+  push(ref probe, reload_cmd);
+  o = ""; e = ""; s = 0;
+  run_plain(probe, "", ref o, ref e, ref s);
+  if s != 0 { fail(label + " reload dropped the in-flight request: " + o + e); }
+  if !wait_proxy(port) { fail(label + " did not serve after reload"); }
+
+  print("proxy-suite: " + label + " TLS load");
+  let load = List[string]();
+  push(ref load, G_PROBE);
+  push(ref load, "load");
+  push(ref load, str(port));
+  push(ref load, "400");
+  push(ref load, "4");
+  o = ""; e = ""; s = 0;
+  run_plain(load, "", ref o, ref e, ref s);
+  if s != 0 { fail(label + " load failed: " + o + e); }
+  let metrics = text_trim(o);
+  print("proxy-suite: " + label + " load " + metrics);
+  let samples = extract_metric(metrics, "samples");
+  let bad = extract_metric(metrics, "bad");
+  let err = extract_metric(metrics, "err");
+  let p95 = extract_metric(metrics, "p95");
+  if samples <= 0 { fail(label + " load produced no samples"); }
+  if (bad + err) * 100 > samples {
+    fail(label + " load error rate exceeded 1%");
+  }
+  if p95 > 1000 || p95 < 0 { fail(label + " p95 " + str(p95) + "ms exceeded 1000ms"); }
+  let mem = proxy_mem(label);
+  let rss = proc_hwm_mib(G_APP_PID, "VmHWM:");
+  append_result("proxy=" + label + " " + metrics + " app_peak_rss=" +
+    str(rss) + "MiB proxy_mem=" + mem);
+
+  print("proxy-suite: " + label + " backend down and recovery");
+  let cfgbase = config_base(label);
+  activate_config(label, G_WORK + "/" + cfgbase + ".dead.conf");
+  run_ok_shell(reload_cmd, label + " reload to dead backend");
+  let expected = List[string]();
+  push(ref expected, "502"); push(ref expected, "503"); push(ref expected, "504");
+  let dead_code = "";
+  if !wait_code(base, expected, ref dead_code) {
+    fail(label + " backend down returned " + dead_code + " (expected 502/503/504)");
+  }
+  print("proxy-suite: " + label + " backend down returned " + dead_code);
+  activate_config(label, G_WORK + "/" + cfgbase + ".live.conf");
+  run_ok_shell(reload_cmd, label + " reload to live backend");
+  if !wait_proxy(port) { fail(label + " did not recover after backend came back"); }
+  print("proxy-suite: " + label + " backend recovery ok (" + dead_code + " -> 200)");
+}
+
+fn start_usher() {
+  if stat(G_USHER) != 0 { fail("usher binary missing at " + G_USHER); }
+  let live = replace_all_str(read_file(G_HERE + "/proxy/usher.conf"),
+    "__CERT__", G_WORK + "/cert.pem");
+  live = replace_all_str(live, "__KEY__", G_WORK + "/key.pem");
+  write_file(G_WORK + "/usher.live.conf", live);
+  make_dead_config(G_WORK + "/usher.live.conf", G_WORK + "/usher.dead.conf");
+  write_file(G_WORK + "/usher.conf", live);
+  let w = 0;
+  while w < 30 {
+    if !ts_port_in_use(18091) { w = 30; } else { sleep_ms(1000); w = w + 1; }
+  }
+  let attempt = 0;
+  while attempt < 30 {
+    let a = List[string]();
+    push(ref a, G_USHER); push(ref a, "19141");
+    push(ref a, G_WORK + "/usher.conf");
+    push(ref a, G_WORK + "/usher.snapshot");
+    push(ref a, G_WORK + "/usher.ready");
+    let o = proc_spawn_options_new();
+    o.stdout = G_WORK + "/usher.log";
+    o.stderr = G_WORK + "/usher.log";
+    let pid = 0;
+    match proc_spawn(a, ref o) {
+      Result.Ok(p) => { pid = p; }
+      Result.Err(error) => { fail("usher spawn: " + error); }
+    }
+    G_USHER_PID = pid;
+    sleep_ms(500);
+    let state = proc_try_wait(G_USHER_PID);
+    if state != 0 - 2 {
+      G_USHER_PID = 0;
+      sleep_ms(2000);
+      attempt = attempt + 1;
+      continue;
+    }
+    if wait_proxy(18091) { return; }
+    let ignored_k = proc_kill(G_USHER_PID, 9);
+    let ignored_w = proc_wait_timeout(G_USHER_PID, 1000);
+    G_USHER_PID = 0;
+    attempt = attempt + 1;
+  }
+  print(tail_lines(ts_read_or(G_WORK + "/usher.log", ""), 10));
+  fail("usher did not start");
+}
+
+fn start_nginx() {
+  let live = read_file(G_HERE + "/proxy/nginx.conf");
+  write_file(G_WORK + "/nginx.live.conf", live);
+  make_dead_config(G_WORK + "/nginx.live.conf", G_WORK + "/nginx.dead.conf");
+  write_file(G_WORK + "/nginx.conf", live);
+  ts_podman_rm(G_NGINX);
+  let a = List[string]();
+  push(ref a, "podman"); push(ref a, "run"); push(ref a, "-d");
+  push(ref a, "--name"); push(ref a, G_NGINX);
+  push(ref a, "--network"); push(ref a, "host");
+  push(ref a, "-v"); push(ref a, G_WORK + "/nginx.conf:/etc/nginx/nginx.conf:ro");
+  push(ref a, "-v"); push(ref a, G_WORK + ":/seedweb-proxy:ro");
+  push(ref a, "docker.io/library/nginx:alpine");
+  podman_run(a, "nginx container failed to start");
+  if !wait_proxy(18090) {
+    print(podman_logs(G_NGINX, 15));
+    fail("nginx did not serve");
+  }
+}
+
+fn start_apache() {
+  let live = read_file(G_HERE + "/proxy/httpd.conf");
+  write_file(G_WORK + "/httpd.live.conf", live);
+  make_dead_config(G_WORK + "/httpd.live.conf", G_WORK + "/httpd.dead.conf");
+  write_file(G_WORK + "/httpd.conf", live);
+  ts_podman_rm(G_APACHE);
+  let a = List[string]();
+  push(ref a, "podman"); push(ref a, "run"); push(ref a, "-d");
+  push(ref a, "--name"); push(ref a, G_APACHE);
+  push(ref a, "--network"); push(ref a, "host");
+  push(ref a, "-v"); push(ref a, G_WORK + "/httpd.conf:/usr/local/apache2/conf/httpd.conf:ro");
+  push(ref a, "-v"); push(ref a, G_WORK + ":/seedweb-proxy:ro");
+  push(ref a, "docker.io/library/httpd:alpine");
+  podman_run(a, "Apache container failed to start");
+  if !wait_proxy(18092) {
+    print(podman_logs(G_APACHE, 15));
+    fail("Apache httpd did not serve");
+  }
+}
+
+fn start_caddy() {
+  let live = read_file(G_HERE + "/proxy/Caddyfile");
+  write_file(G_WORK + "/Caddyfile.live.conf", live);
+  make_dead_config(G_WORK + "/Caddyfile.live.conf", G_WORK + "/Caddyfile.dead.conf");
+  write_file(G_WORK + "/Caddyfile", live);
+  ts_podman_rm(G_CADDY);
+  let a = List[string]();
+  push(ref a, "podman"); push(ref a, "run"); push(ref a, "-d");
+  push(ref a, "--name"); push(ref a, G_CADDY);
+  push(ref a, "--network"); push(ref a, "host");
+  push(ref a, "-v"); push(ref a, G_WORK + "/Caddyfile:/etc/caddy/Caddyfile:ro");
+  push(ref a, "docker.io/library/caddy:2-alpine");
+  podman_run(a, "Caddy container failed to start");
+  if !wait_proxy(18093) {
+    print(podman_logs(G_CADDY, 15));
+    fail("Caddy did not serve");
+  }
+}
+
+fn start_usher_ipv6() {
+  let conf = G_WORK + "/usher6.conf";
+  let text = "version 2\n" +
+    "max_body 65536\n" +
+    "listen_addr ::1\n" +
+    "route / 127.0.0.1 18181\n" +
+    "listen_tls 18095 " + G_WORK + "/cert.pem " + G_WORK + "/key.pem\n";
+  write_file(conf, text);
+  let attempt = 0;
+  while attempt < 30 {
+    let a = List[string]();
+    push(ref a, G_USHER); push(ref a, "19142"); push(ref a, conf);
+    push(ref a, G_WORK + "/usher6.snapshot");
+    push(ref a, G_WORK + "/usher6.ready");
+    let o = proc_spawn_options_new();
+    o.stdout = G_WORK + "/usher6.log";
+    o.stderr = G_WORK + "/usher6.log";
+    let pid = 0;
+    match proc_spawn(a, ref o) {
+      Result.Ok(p) => { pid = p; }
+      Result.Err(error) => { fail("usher IPv6 spawn: " + error); }
+    }
+    G_USHER6_PID = pid;
+    sleep_ms(500);
+    let state = proc_try_wait(G_USHER6_PID);
+    if state != 0 - 2 {
+      G_USHER6_PID = 0;
+      sleep_ms(2000);
+      attempt = attempt + 1;
+      continue;
+    }
+    let ca = List[string]();
+    push(ref ca, "-sk"); push(ref ca, "--max-time"); push(ref ca, "2");
+    push(ref ca, "--resolve"); push(ref ca, "localhost:18095:[::1]");
+    push(ref ca, "-o"); push(ref ca, "/dev/null");
+    push(ref ca, "https://localhost:18095/login");
+    let co = ""; let ce = ""; let cs = 0;
+    curl_plain(ca, ref co, ref ce, ref cs);
+    if cs == 0 { return; }
+    let ignored_k = proc_kill(G_USHER6_PID, 9);
+    let ignored_w = proc_wait_timeout(G_USHER6_PID, 1000);
+    G_USHER6_PID = 0;
+    attempt = attempt + 1;
+  }
+  print(tail_lines(ts_read_or(G_WORK + "/usher6.log", ""), 10));
+  fail("usher IPv6 instance did not start");
+}
+
+fn run_choice(label: string) {
+  if label == "usher" {
+    start_usher();
+    let reload_cmd = "kill -HUP " + str(G_USHER_PID);
+    scenarios("usher", 18091, "https://localhost:18091", reload_cmd);
+    print("proxy-suite: usher IPv6 trusted-peer instance");
+    start_usher_ipv6();
+    login_ipv6("usher", 18095);
+    let ignored_k6 = proc_kill(G_USHER6_PID, 9);
+    let ignored_w6 = proc_wait_timeout(G_USHER6_PID, 1000);
+    G_USHER6_PID = 0;
+    let ignored_k = proc_kill(G_USHER_PID, 9);
+    let ignored_w = proc_wait_timeout(G_USHER_PID, 1000);
+    G_USHER_PID = 0;
+  } else if label == "nginx" {
+    start_nginx();
+    let reload_cmd = "podman exec " + G_NGINX + " nginx -s reload";
+    scenarios("nginx", 18090, "https://localhost:18090", reload_cmd);
+    ts_podman_rm(G_NGINX);
+  } else if label == "apache" {
+    start_apache();
+    let reload_cmd = "podman exec " + G_APACHE + " sh -c 'kill -USR1 1'";
+    scenarios("apache", 18092, "https://localhost:18092", reload_cmd);
+    ts_podman_rm(G_APACHE);
+  } else if label == "caddy" {
+    G_RESOLVE_HOST = "localhost";
+    G_RESOLVE_PORT = "18093";
+    start_caddy();
+    let reload_cmd = "podman exec " + G_CADDY +
+      " caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile --address localhost:2021";
+    scenarios("caddy", 18093, "https://localhost:18093", reload_cmd);
+    ts_podman_rm(G_CADDY);
+    G_RESOLVE_HOST = "";
+    G_RESOLVE_PORT = "";
+  }
+}
+
+fn chain_inner_config() -> string {
+  return "worker_processes 1;\n" +
+    "pid /tmp/seedweb-chain-inner.pid;\n" +
+    "events { worker_connections 1024; }\n" +
+    "http {\n" +
+    "  access_log off;\n" +
+    "  error_log /dev/stderr warn;\n" +
+    "  server {\n" +
+    "    listen 127.0.0.2:18096;\n" +
+    "    location / {\n" +
+    "      proxy_pass http://127.0.0.1:18181;\n" +
+    "      proxy_http_version 1.1;\n" +
+    "      proxy_bind 127.0.0.2;\n" +
+    "      proxy_set_header Host $host;\n" +
+    "      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n" +
+    "      proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;\n" +
+    "      proxy_set_header X-Forwarded-Host $http_x_forwarded_host;\n" +
+    "    }\n" +
+    "  }\n" +
+    "}\n";
+}
+
+fn chain_edge_config() -> string {
+  return "worker_processes 1;\n" +
+    "pid /tmp/seedweb-chain-edge.pid;\n" +
+    "events { worker_connections 1024; }\n" +
+    "http {\n" +
+    "  access_log off;\n" +
+    "  error_log /dev/stderr warn;\n" +
+    "  server {\n" +
+    "    listen 18097 ssl;\n" +
+    "    listen [::]:18097 ssl;\n" +
+    "    server_name localhost;\n" +
+    "    ssl_certificate /seedweb-proxy/cert.pem;\n" +
+    "    ssl_certificate_key /seedweb-proxy/key.pem;\n" +
+    "    ssl_protocols TLSv1.3;\n" +
+    "    client_max_body_size 64k;\n" +
+    "    location / {\n" +
+    "      proxy_pass http://127.0.0.2:18096;\n" +
+    "      proxy_http_version 1.1;\n" +
+    "      proxy_set_header Host $host;\n" +
+    "      proxy_set_header X-Forwarded-For $remote_addr;\n" +
+    "      proxy_set_header X-Forwarded-Proto $scheme;\n" +
+    "    }\n" +
+    "  }\n" +
+    "}\n";
+}
+
+fn run_chain() {
+  print("proxy-suite: chain edge nginx (TLS, IPv6 client) -> inner nginx -> app");
+  write_file(G_WORK + "/chain-inner.conf", chain_inner_config());
+  write_file(G_WORK + "/chain-edge.conf", chain_edge_config());
+  ts_podman_rm(G_CHAIN_INNER);
+  ts_podman_rm(G_CHAIN_EDGE);
+  let inner = List[string]();
+  push(ref inner, "podman"); push(ref inner, "run"); push(ref inner, "-d");
+  push(ref inner, "--name"); push(ref inner, G_CHAIN_INNER);
+  push(ref inner, "--network"); push(ref inner, "host");
+  push(ref inner, "-v");
+  push(ref inner, G_WORK + "/chain-inner.conf:/etc/nginx/nginx.conf:ro");
+  push(ref inner, "docker.io/library/nginx:alpine");
+  podman_run(inner, "chain inner nginx did not start");
+  let edge = List[string]();
+  push(ref edge, "podman"); push(ref edge, "run"); push(ref edge, "-d");
+  push(ref edge, "--name"); push(ref edge, G_CHAIN_EDGE);
+  push(ref edge, "--network"); push(ref edge, "host");
+  push(ref edge, "-v");
+  push(ref edge, G_WORK + "/chain-edge.conf:/etc/nginx/nginx.conf:ro");
+  push(ref edge, "-v"); push(ref edge, G_WORK + ":/seedweb-proxy:ro");
+  push(ref edge, "docker.io/library/nginx:alpine");
+  podman_run(edge, "chain edge nginx did not start");
+  let ready = false;
+  let i = 0;
+  while i < 40 {
+    let ca = List[string]();
+    push(ref ca, "-sk"); push(ref ca, "--max-time"); push(ref ca, "2");
+    push(ref ca, "--resolve"); push(ref ca, "localhost:18097:[::1]");
+    push(ref ca, "-o"); push(ref ca, "/dev/null");
+    push(ref ca, "https://localhost:18097/health/live");
+    let co = ""; let ce = ""; let cs = 0;
+    curl_plain(ca, ref co, ref ce, ref cs);
+    if cs == 0 { ready = true; i = 40; }
+    else { sleep_ms(250); i = i + 1; }
+  }
+  if !ready {
+    print(podman_logs(G_CHAIN_EDGE, 10));
+    fail("chain edge did not serve");
+  }
+  login_ipv6("chain", 18097);
+  ts_podman_rm(G_CHAIN_INNER);
+  ts_podman_rm(G_CHAIN_EDGE);
+  append_result("proxy-chain=edge->inner client=::1 login=303 ok");
+}
+
+fn main() {
+  let args_list = args();
+  let only = "all";
+  if len(args_list) > 0 { only = get(ref args_list, 0); }
+  if only != "usher" && only != "nginx" && only != "apache" &&
+     only != "caddy" && only != "all" {
+    print("usage: proxy-suite.sd [usher|nginx|apache|caddy|all]");
+    exit(2);
+  }
+  G_WS = ts_detect_ws();
+  G_HERE = ts_detect_project(G_WS, "seed-web");
+  if len(G_WS) == 0 || len(G_HERE) == 0 { die("run from the Seed workspace"); }
+  G_SEED_LANG = ts_slash(env("SEED_LANG"));
+  if len(G_SEED_LANG) == 0 { G_SEED_LANG = G_WS + "/seed-lang"; }
+  G_SEEDC = ts_slash(env("SEEDC"));
+  if len(G_SEEDC) == 0 { G_SEEDC = G_SEED_LANG + "/.build/seedc"; }
+  G_USHER = ts_slash(env("USHER"));
+  if len(G_USHER) == 0 { G_USHER = G_WS + "/build23/usher-bench"; }
+  let image = ts_pg_image();
+  mkdir_p(G_HERE + "/build");
+  G_RESULT = G_HERE + "/build/proxy-matrix-latest.txt";
+  if ts_port_in_use(5432) {
+    fail("loopback port 5432 is in use; stop the owning service first");
+  }
+  if ts_port_in_use(G_APP_PORT) {
+    fail("loopback port " + str(G_APP_PORT) + " is in use; stop the owning service first");
+  }
+  let p = 18090;
+  while p <= 18093 {
+    if ts_port_in_use(p) {
+      fail("loopback port " + str(p) + " is in use; stop the owning service first");
+    }
+    p = p + 1;
+  }
+  match fs_temp_dir("seedweb-suite-") {
+    Result.Ok(path) => { G_WORK = ts_slash(path); }
+    Result.Err(error) => { fail("cannot create work dir: " + error); }
+  }
+  G_PGPASS = G_WORK + "/pgpass";
+  G_PROBE = G_WORK + "/proxy_probe";
+  let build_probe = List[string]();
+  push(ref build_probe, G_SEEDC);
+  push(ref build_probe, G_HERE + "/tools/proxy_probe.sd");
+  push(ref build_probe, G_PROBE);
+  let bpo = ""; let bpe = ""; let bps = 0;
+  run_plain(build_probe, "", ref bpo, ref bpe, ref bps);
+  if bps != 0 { fail("proxy_probe build failed: " + bpo + bpe); }
+  let chp = List[string]();
+  push(ref chp, "chmod"); push(ref chp, "+x"); push(ref chp, G_PROBE);
+  let cpo = ""; let cpe = ""; let cps = 0;
+  run_plain(chp, "", ref cpo, ref cpe, ref cps);
+  if cps != 0 { fail("chmod proxy_probe failed: " + cpo + cpe); }
+
+  print("proxy-suite: preparing workspace");
+  let ssl = List[string]();
+  push(ref ssl, "openssl"); push(ref ssl, "req"); push(ref ssl, "-x509");
+  push(ref ssl, "-newkey"); push(ref ssl, "ec"); push(ref ssl, "-pkeyopt");
+  push(ref ssl, "ec_paramgen_curve:P-256"); push(ref ssl, "-nodes");
+  push(ref ssl, "-keyout"); push(ref ssl, G_WORK + "/key.pem");
+  push(ref ssl, "-out"); push(ref ssl, G_WORK + "/cert.pem");
+  push(ref ssl, "-days"); push(ref ssl, "2");
+  push(ref ssl, "-subj"); push(ref ssl, "/CN=localhost");
+  push(ref ssl, "-addext"); push(ref ssl, "subjectAltName=DNS:localhost,IP:127.0.0.1");
+  let so = ""; let se = ""; let ss = 0;
+  run_plain(ssl, "", ref so, ref se, ref ss);
+  if ss != 0 { fail("openssl certificate generation failed: " + so + se); }
+  G_BIG_HEADER = repeat_a(20000);
+  write_file(G_WORK + "/big.body", repeat_a(70000));
+
+  print("proxy-suite: building auth server and bootstrap");
+  let ba = List[string]();
+  push(ref ba, G_SEEDC);
+  push(ref ba, "examples/auth_server/main.sd");
+  push(ref ba, G_WORK + "/auth_server");
+  let bo = ""; let be = ""; let bs = 0;
+  run_plain(ba, G_HERE, ref bo, ref be, ref bs);
+  if bs != 0 { fail("auth server build failed: " + bo + be); }
+  let ch = List[string]();
+  push(ref ch, "chmod"); push(ref ch, "+x"); push(ref ch, G_WORK + "/auth_server");
+  let co = ""; let ce = ""; let cs = 0;
+  run_plain(ch, "", ref co, ref ce, ref cs);
+  if cs != 0 { fail("chmod auth server failed: " + co + ce); }
+  ba = List[string]();
+  push(ref ba, G_SEEDC);
+  push(ref ba, "examples/auth_server/bootstrap.sd");
+  push(ref ba, G_WORK + "/bootstrap");
+  bo = ""; be = ""; bs = 0;
+  run_plain(ba, G_HERE, ref bo, ref be, ref bs);
+  if bs != 0 { fail("bootstrap build failed: " + bo + be); }
+  ch = List[string]();
+  push(ref ch, "chmod"); push(ref ch, "+x"); push(ref ch, G_WORK + "/bootstrap");
+  co = ""; ce = ""; cs = 0;
+  run_plain(ch, "", ref co, ref ce, ref cs);
+  if cs != 0 { fail("chmod bootstrap failed: " + co + ce); }
+
+  let start_err = "";
+  if !ts_podman_start_pg(G_PG, image, 5432, ref start_err) { fail(start_err); }
+  if !ts_wait_pg(G_PG, "seed", "seed", 90) {
+    fail("PostgreSQL container did not become ready");
+  }
+  write_file(G_PGPASS, "127.0.0.1:5432:seed:seed:seed\n");
+  ch = List[string]();
+  push(ref ch, "chmod"); push(ref ch, "600"); push(ref ch, G_PGPASS);
+  co = ""; ce = ""; cs = 0;
+  run_plain(ch, "", ref co, ref ce, ref cs);
+  if cs != 0 { fail("chmod pgpass failed: " + co + ce); }
+  let conninfo = "host=127.0.0.1 port=5432 dbname=seed user=seed sslmode=disable connect_timeout=3";
+
+  let app_log = G_WORK + "/app.log";
+  let app_ready = false;
+  let attempt = 0;
+  while attempt < 75 {
+    let app_args = List[string]();
+    push(ref app_args, G_WORK + "/auth_server");
+    push(ref app_args, str(G_APP_PORT));
+    push(ref app_args, conninfo);
+    push(ref app_args, "true");
+    push(ref app_args, "127.0.0.1,127.0.0.2");
+    push(ref app_args, "");
+    push(ref app_args, "16384"); push(ref app_args, "65536");
+    push(ref app_args, "5000"); push(ref app_args, "30000");
+    let o = proc_spawn_options_new();
+    o.cwd = G_HERE;
+    o.stdout = app_log;
+    o.stderr = app_log;
+    push(ref o.env, "PGPASSFILE=" + G_PGPASS);
+    let pid = 0;
+    match proc_spawn(app_args, ref o) {
+      Result.Ok(value) => { pid = value; }
+      Result.Err(error) => { fail("auth server spawn: " + error); }
+    }
+    G_APP_PID = pid;
+    sleep_ms(500);
+    let state = proc_try_wait(G_APP_PID);
+    if state != 0 - 2 {
+      G_APP_PID = 0;
+      sleep_ms(1000);
+      attempt = attempt + 1;
+      continue;
+    }
+    if wait_http("http://127.0.0.1:" + str(G_APP_PORT) + "/health/live", 1) {
+      app_ready = true;
+      attempt = 75;
+    } else {
+      let ignored_k = proc_kill(G_APP_PID, 9);
+      let ignored_w = proc_wait_timeout(G_APP_PID, 1000);
+      G_APP_PID = 0;
+      attempt = attempt + 1;
+    }
+  }
+  if !app_ready {
+    print(tail_lines(ts_read_or(app_log, ""), 10));
+    fail("auth server did not start");
+  }
+
+  let pass_path = G_WORK + "/password.txt";
+  write_file(pass_path, G_PASSWORD);
+  let boot_args = List[string]();
+  push(ref boot_args, G_WORK + "/bootstrap");
+  push(ref boot_args, conninfo);
+  push(ref boot_args, "admin@example.test");
+  push(ref boot_args, "Admin");
+  let boot_log = G_WORK + "/bootstrap.log";
+  let boot_opts = proc_spawn_options_new();
+  boot_opts.stdin = pass_path;
+  boot_opts.stdout = boot_log;
+  boot_opts.stderr = boot_log;
+  push(ref boot_opts.env, "PGPASSFILE=" + G_PGPASS);
+  let bp = 0;
+  match proc_spawn(boot_args, ref boot_opts) {
+    Result.Ok(value) => { bp = value; }
+    Result.Err(error) => { fail("bootstrap spawn: " + error); }
+  }
+  let brc = proc_wait_timeout(bp, 60000);
+  if brc != 0 {
+    print(tail_lines(ts_read_or(boot_log, ""), 10));
+    fail("bootstrap failed");
+  }
+
+  G_RESULT_TEXT = "proxy-suite " + ts_now_iso() + "\n" +
+    "scenarios=health login-csrf ipv6 limits reload-inflight load backend-down proxy-chain\n";
+  write_file(G_RESULT, G_RESULT_TEXT);
+
+  if only == "all" {
+    run_choice("usher");
+    run_choice("nginx");
+    run_choice("apache");
+    run_choice("caddy");
+  } else {
+    run_choice(only);
+  }
+  run_chain();
+  print("proxy-suite: ok (" + only + ") - recorded in " + G_RESULT);
+  cleanup();
+}

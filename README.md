@@ -33,7 +33,7 @@ promise). The pilot application is Codekeep (demand/system catalog).
 - **Server-rendered UI.** Escaped HTML templates (`web_template`) and locale
   negotiation with account-preference fallback (`i18n`).
 - **Operations.** Loopback HTTP/1.1 app behind TLS reverse proxy, health/
-  readiness, graceful SIGTERM drain, generated starter (`tools/new-project.sh`)
+  readiness, graceful SIGTERM drain, generated starter (`tools/new-project.sd`)
   with migration/bootstrap/server wrappers, reference configs for usher, nginx,
   Apache httpd, and Caddy.
 - **Evidence.** Automated load/proxy/DB/OIDC/backup/hardening/concurrency/
@@ -68,7 +68,7 @@ evidence.
 From the SeedWeb project root on Linux:
 
 ```sh
-bash tools/vendor.sh
+seed tools/vendor.sd
 /opt/sandbox/seed-lang/.build/seeddeps resolve .
 /opt/sandbox/seed-lang/.build/seeddeps install .
 /opt/sandbox/seed-lang/.build/seeddeps verify .
@@ -87,7 +87,7 @@ public; `GET /demandas` requires `demand.read` and `POST /demandas` requires
 writes credential-free JSON completion logs. Build the local-auth helper
 example with `seedc examples/auth/main.sd /tmp/seed-web-auth-example`.
 
-`tools/vendor.sh` copies the required `seed-libs` packages from
+`tools/vendor.sd` copies the required `seed-libs` packages from
 `/opt/sandbox/seed-libs` by default (`SEED_LIBS` overrides). The project uses
 current `.build/` Seed binaries (`seed_project`, `seeddeps`, `seedc`). Runtime
 auth/request-ID examples require `libsodium.so.23`.
@@ -100,13 +100,13 @@ package snapshot, resolves/verifies its lockfile, and compiles the starter and
 bootstrap utility:
 
 ```sh
-tools/new-project.sh ../my_seed_app my_seed_app
+tools/new-project.sd ../my_seed_app my_seed_app
 cd ../my_seed_app
 # Configure config/identity.env and the service account .pgpass file first.
 read -s SEEDWEB_BOOTSTRAP_PASSWORD
-printf '%s' "$SEEDWEB_BOOTSTRAP_PASSWORD" | tools/auth-bootstrap.sh admin@example.test Admin
+printf '%s' "$SEEDWEB_BOOTSTRAP_PASSWORD" | tools/auth-bootstrap.sd admin@example.test Admin
 unset SEEDWEB_BOOTSTRAP_PASSWORD
-tools/auth-server.sh
+tools/auth-server.sd
 ```
 
 The generated starter uses local login, revocable PostgreSQL sessions, CSRF

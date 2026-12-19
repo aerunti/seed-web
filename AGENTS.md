@@ -31,3 +31,16 @@ Leia este arquivo antes de trabalhar neste projeto.
 - Atualize PRD, especificação, roadmap, changelog e decisões quando uma mudança afetar seu conteúdo.
 - Reutilize e inspecione pacotes existentes de seed-libs antes de propor outra implementação.
 - Não crie tags nem publique releases sem revisão explícita.
+
+## Padrão de scripts: Seed, não `.sh`/`.py`
+
+Este repositório segue o padrão do workspace em `../../AGENTS.md` e
+`../../COLLABORATING.md`: **evite scripts `.sh` e `.py`**. Ferramentas,
+fixtures e cola de testes devem ser scripts Seed `.sd` usando `seed`/`seedc` e
+`seed-libs` (`process`, `fs`, `text`, `json`, `testkit`, ...). Não adicione
+novos `.sh`/`.py`; converta os existentes ao tocá-los e atualize chamadores e
+documentação. A única exceção de bootstrap é `seed-lang/tools/install.sh`;
+`seed-bench/devtime/` é scratch legado fora da migração. Não esconda lógica em
+wrappers com `/bin/sh -c` ou `python3 -c`; use APIs de processo por argv.
+Motivo: portabilidade entre alvos suportados e testar a linguagem Seed em mais
+cenários reais.

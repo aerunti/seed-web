@@ -42,7 +42,7 @@ external validation gates are registered in `docs/APPROVALS.md`.
 - [x] Add an independent `web_auth` consumer example for token digests, secure cookies, Bearer parsing, and CSRF token generation.
 - [x] Add reusable PostgreSQL auth APIs to activate/deactivate accounts transactionally and revoke sessions; serialize new session creation against status changes.
 - [x] Verify account status changes revoke sessions and serialize against
-      concurrent session creation with PostgreSQL (`tools/pg-concurrency-check.sh`:
+      concurrent session creation with PostgreSQL (`tools/pg-concurrency-check.sd`:
       300 toggles and 300 creation attempts in parallel processes; `created=27
       denied=273`, `active_sessions=0` after final deactivation, `total=27`,
       no unexpected errors; evidence `build/pg-concurrency-latest.txt`).
@@ -68,8 +68,8 @@ LDAP/SAML/generic OAuth adapters without a concrete customer requirement.
 - [x] Add a Podman test harness for PostgreSQL and MySQL/MariaDB (disposable
       rootless containers, isolated ports, health checks, guaranteed cleanup)
       plus local SQLite; run the driver and `persist` contract suites on all
-      three backends (`tools/db-integration.sh all` green).
-- [x] Add a reproducible framework load harness (`tools/load-test.sh` with
+      three backends (`tools/db-integration.sd all` green).
+- [x] Add a reproducible framework load harness (`tools/load-test.sd` with
       the Seed client `tools/load_client.sd`): p95 latency, RSS, error rate,
       slow clients, excess concurrency, and graceful SIGTERM shutdown with an
       in-flight request. Last run: 3200/3200 ok, p95 11 ms, peak RSS 17 MiB,
@@ -77,24 +77,24 @@ LDAP/SAML/generic OAuth adapters without a concrete customer requirement.
       found and fixed a real shutdown bug (the accept stop code is `Err(-1)`,
       not the raw `-1000001` sentinel) in the auth server and Codekeep.
 - [x] Validate backup and restore against disposable PostgreSQL, MySQL/MariaDB,
-      and SQLite instances (`tools/db-backup-drill.sh all` green: dump, restore,
+      and SQLite instances (`tools/db-backup-drill.sd all` green: dump, restore,
       exact-content verification, and tamper detection for PostgreSQL and
       SQLite). Migration apply/reapply/tamper is covered by the `persist`
       contract suite.
 - [x] Validate the generated deployment path end to end
-      (`tools/deploy-validation.sh` green): a clean `new-project.sh` project
-      ran `tools/build.sh`, `tools/migrate.sh` (11 tables), and
-      `tools/auth-bootstrap.sh` against disposable Podman PostgreSQL, served
+      (`tools/deploy-validation.sd` green): a clean `new-project.sd` project
+      ran `tools/build.sd`, `tools/migrate.sd` (11 tables), and
+      `tools/auth-bootstrap.sd` against disposable Podman PostgreSQL, served
       `/health/live`, `/health/ready`, and `/login` as 200 through
-      `tools/auth-server.sh`, shut down cleanly on SIGTERM, backed up with
+      `tools/auth-server.sd`, shut down cleanly on SIGTERM, backed up with
       `pg_dump`, restored into a recovery database preserving the account and
       6-entry migration ledger, and restarted against the restored database
       with all three routes 200 and another clean shutdown.
 - [x] Add PostgreSQL-backed integration tests for account status/session
       revocation and OIDC/JWKS expiry, unknown-kid refresh, replay refusal, and
-      fail-closed behavior: `tools/db-integration.sh all` runs the OIDC e2e
-      across SQLite/MySQL/PostgreSQL, `tools/pg-concurrency-check.sh` verifies
-      deactivation/session races, and `tools/pg-jwks-concurrency-check.sh`
+      fail-closed behavior: `tools/db-integration.sd all` runs the OIDC e2e
+      across SQLite/MySQL/PostgreSQL, `tools/pg-concurrency-check.sd` verifies
+      deactivation/session races, and `tools/pg-jwks-concurrency-check.sd`
       races 8 workers per claim wave against PostgreSQL plus the rotating-key
       fixture: fresh claim winners=1, cooldown=0, post-cooldown=1,
       recooldown=0; rotated-kid calls fail closed 8/8 inside the cooldown; one
@@ -153,7 +153,7 @@ LDAP/SAML/generic OAuth adapters without a concrete customer requirement.
       `db_run_prepared` in the persist contract. Driver tests cover quoted
       text, blob, NULL, negative integers, fallback SELECT, and errors; the
       contract passes live on SQLite, MySQL, and PostgreSQL through
-      `tools/db-integration.sh all`.
+      `tools/db-integration.sd all`.
 - [ ] Close the MySQL TLS gap. TLS is currently
       blocked by the language subset: a TLS session is `bytes` state that must
       outlive each call, but bytes can only be passed by `ref` from a local
@@ -167,7 +167,7 @@ LDAP/SAML/generic OAuth adapters without a concrete customer requirement.
       versioned migration, Argon2id user creation, case-insensitive login,
       locked session creation, lookup/revocation/cleanup) while keeping the
       PostgreSQL adapters. The suite passes live on SQLite, MySQL, and
-      PostgreSQL through `tools/db-integration.sh all`.
+      PostgreSQL through `tools/db-integration.sd all`.
 - [x] Port the RBAC (roles, grants, assignments, permission resolution) and
       OIDC state/JWKS cache consumers to the neutral adapters
       (`web_auth_persist`: portable upserts per backend, one-time state
@@ -183,7 +183,7 @@ LDAP/SAML/generic OAuth adapters without a concrete customer requirement.
       `db_page_offset`/`db_paginate_sql`/`db_query_page` pagination) while
       keeping SHA-256 migration fingerprints across backends. Filter builders,
       composed-transaction helpers, and connection pooling remain open.
-- [x] Add a CRUD module scaffold (`tools/scaffold-module.sh <name>`)
+- [x] Add a CRUD module scaffold (`tools/scaffold-module.sd <name>`)
       generating migration, repository, validation, routes, permissions,
       navigation, template rendering, and a test; the generated `notes`
       example compiles and its test passes (SQLite contract; PostgreSQL/MySQL
@@ -222,10 +222,10 @@ LDAP/SAML/generic OAuth adapters without a concrete customer requirement.
 - [x] Version reference configurations for usher, nginx, Apache httpd, and
       Caddy under `proxy/` (TLS termination to loopback HTTP/1.1, overwritten
       forwarding headers) and add an automated smoke suite
-      (`tools/proxy-smoke.sh all` green): home page and guest RBAC denial
+      (`tools/proxy-smoke.sd all` green): home page and guest RBAC denial
       verified through all four proxies.
-- [x] Add the full proxy scenario suite (`tools/proxy-suite.sh` with
-      `tools/proxy_probe.py`): health live/ready, login/CSRF flow (Secure
+- [x] Add the full proxy scenario suite (`tools/proxy-suite.sd` with
+      `tools/proxy_probe.sd`): health live/ready, login/CSRF flow (Secure
       cookie, wrong CSRF 403, valid login 303 to `/demandas`, logout clears
       session), oversized header/body limits (64 KiB body limit in usher,
       nginx, Apache, and Caddy configs), reload while an in-flight request has
@@ -263,7 +263,7 @@ LDAP/SAML/generic OAuth adapters without a concrete customer requirement.
       proxy with 0 errors and p95 8-9 ms. The app also has an optional direct
       listener modes (`HTTP_LISTEN_IPV6=false` IPv4 loopback only, `true`
       IPv6 loopback only, `dual` both `127.0.0.1` and `::1` in one process
-      through a dual-listener poll/accept helper); `tools/ipv6-listener-check.sh`
+      through a dual-listener poll/accept helper); `tools/ipv6-listener-check.sd`
       verifies IPv6-only bind `[::1]` with trusted peer `::1` (no XFF 503,
       forwarded client 303, home 200, IPv4 closed) and dual mode binding
       `127.0.0.1` + `[::1]` with signed-in IPv4 303/200 and IPv6 303/200;
@@ -272,7 +272,7 @@ LDAP/SAML/generic OAuth adapters without a concrete customer requirement.
       (`web_framework_response_stream_head`, `web_framework_stream_write` with
       64 KiB chunk / total-limit / timeout checks, `web_framework_stream_end`)
       and authenticated `/demandas/export` chunked CSV stream; configurable
-      limits/timeouts verified by `tools/http-hardening-check.sh` with
+      limits/timeouts verified by `tools/http-hardening-check.sd` with
       non-default 4096-byte header, 2048-byte body, 600 ms read and 5000 ms
       write limits (invalid limits refused; oversized header/body 400; slow
       client closed at 600 ms; streamed 1,505,505 bytes / 301 lines with
@@ -294,7 +294,7 @@ LDAP/SAML/generic OAuth adapters without a concrete customer requirement.
       raised seed-lang's per-dependency payload cap (256 KiB -> 1 MiB), which
       had refused every project depending on seed-libs/http (~416 KiB).
 - [x] Run the load suite through the proxy matrix and record p95, RSS, and
-      error rates (`tools/proxy-suite.sh all`, `build/proxy-matrix-latest.txt`:
+      error rates (`tools/proxy-suite.sd all`, `build/proxy-matrix-latest.txt`:
       all four proxies 400/400 ok, 0 bad/err, p95 8-9 ms, app peak RSS
       27-28 MiB). Defer WebSocket support unless a concrete business case
       requires it.
@@ -306,7 +306,7 @@ LDAP/SAML/generic OAuth adapters without a concrete customer requirement.
       last-administrator protection.
 - [x] Verify OIDC/SSO through the real HTTP auth server behind usher, nginx,
       Apache httpd, and Caddy using the local HTTPS fixture
-      (`tools/oidc-proxy-check.sh` + fixture `/authorize`): per proxy OIDC
+      (`tools/oidc-proxy-check.sd` + fixture `/authorize`): per proxy OIDC
       start 302 -> provider authorize 302 -> callback via proxy 303 with
       Secure session cookie -> signed-in home 200 (logout form) -> replayed
       callback state 400; evidence `build/oidc-proxy-latest.txt`. The fixture
@@ -314,8 +314,8 @@ LDAP/SAML/generic OAuth adapters without a concrete customer requirement.
       linked `issuer_subject` account session issuance.
 - [x] Verify OIDC end to end against a disposable local HTTPS provider
       fixture and SQLite, MySQL/MariaDB, and PostgreSQL
-      (`tools/oidc_fixture.py` + `web_auth_oidc/tests/oidc_persist_e2e_test.sd`
-      via `tools/db-integration.sh all`): discovery over a local CA, PKCE code
+      (`tools/oidc_fixture.sd` + `web_auth_oidc/tests/oidc_persist_e2e_test.sd`
+      via `tools/db-integration.sd all`): discovery over a local CA, PKCE code
       exchange, one-time state replay refusal, unlinked-identity denial,
       linked-account session issuance, and JWKS unknown-kid cooldown, refresh,
       and expiry with key rotation. All three backends pass.
@@ -335,7 +335,7 @@ LDAP/SAML/generic OAuth adapters without a concrete customer requirement.
 ### Phase 5 — Maturity and ecosystem
 
 - [x] Publish versioned package resolution/verification and migration guides
-      for compatible releases: `tools/publish-bundle.sh` produces an immutable
+      for compatible releases: `tools/publish-bundle.sd` produces an immutable
       (by default) `seedweb-<version>.tar.gz` with `packages/` for all 24
       dependency packages, `index.json` (name/version/digest), `checksums.sha256`,
       docs (`PUBLISHING.md`, `MIGRATION.md`, `BENCHMARKS.md`, `CHANGELOG.md`),
@@ -361,7 +361,7 @@ LDAP/SAML/generic OAuth adapters without a concrete customer requirement.
 - [x] Add reusable module migration registration and startup application in dependency order through seed-libs/web_modules_postgres; verify with dependent PostgreSQL schemas.
 - [x] Add a standalone libpq module-migration consumer example with foreign-key dependencies.
 - [x] Fingerprint newly applied SQL migrations in both reusable PostgreSQL drivers; refuse edits under applied versions and upgrade older ledgers while preserving their legacy rows.
-- [x] Verify checksum mismatch rejection, old-ledger upgrades, and migration rollback against a disposable PostgreSQL instance (`tools/pg-migrations-check.sh`, `seed-libs/postgres/tests/migrations_live_test.sd`): both the wire `pg_migrations_apply` and libpq `pgf_migrations_apply` drivers upgrade an old ledger without the checksum column in place, preserve legacy rows with empty checksums and continue with the next migration; modified applied SQL is refused with the checksum mismatch error on both; a failing statement rolls back DDL and its ledger row (to_regclass NULL, 0 ledger rows) and corrected retries apply on both. Evidence `build/pg-migrations-latest.txt`.
+- [x] Verify checksum mismatch rejection, old-ledger upgrades, and migration rollback against a disposable PostgreSQL instance (`tools/pg-migrations-check.sd`, `seed-libs/postgres/tests/migrations_live_test.sd`): both the wire `pg_migrations_apply` and libpq `pgf_migrations_apply` drivers upgrade an old ledger without the checksum column in place, preserve legacy rows with empty checksums and continue with the next migration; modified applied SQL is refused with the checksum mismatch error on both; a failing statement rolls back DDL and its ledger row (to_regclass NULL, 0 ledger rows) and corrected retries apply on both. Evidence `build/pg-migrations-latest.txt`.
 - [x] Add WebModuleRegistry to seed-libs/web_framework for dependency graph, module-owned permissions, routes, and navigation; startup validation rechecks route metadata, permission labels and ownership, rejects duplicates, and produces dependency order; sort menu entries and filter them by user grants.
 - [x] Integrate the registry into Codekeep startup, route dispatch, module-owned route declarations, migration ordering, and permission-filtered page navigation.
 - [x] Add reusable HTML template interpolation with escaping by default in seed-libs/web_template.
@@ -397,7 +397,7 @@ LDAP/SAML/generic OAuth adapters without a concrete customer requirement.
 - [x] Add Codekeep system-membership assignment through a localized UI and session/CSRF-protected API; enforce system-scoped management, audit changes, and preserve at least one owner.
 - [ ] Add account administration after the product owner approves or revises ADR-0012; keep the global grant separate from system roles and localize the workflow.
 - [x] Add reusable OIDC/PostgreSQL JWKS cache orchestration in seed-libs with a 15-minute TTL, a 60-second atomic refresh cooldown, unknown-kid refresh, and fail-closed expiry; compile both Codekeep and generated-starter integrations.
-- [x] Verify JWKS expiry, unknown-kid refresh cooldown, concurrent refresh claims, and fail-closed behavior against PostgreSQL and a rotating-key OIDC fixture (`tools/oidc_fixture.py` key rotation + `tools/pg-jwks-concurrency-check.sh`): fresh/cooldown/post-cooldown waves elect 1/0/1/0 winners; 8 concurrent rotated-kid calls fail closed inside the cooldown; one winner refreshes and stores key2 after the cooldown while 7 stale calls stay fail-closed; expired cache with provider unreachable returns rc=0. Evidence `build/jwks-concurrency-latest.txt`.
+- [x] Verify JWKS expiry, unknown-kid refresh cooldown, concurrent refresh claims, and fail-closed behavior against PostgreSQL and a rotating-key OIDC fixture (`tools/oidc_fixture.sd` key rotation + `tools/pg-jwks-concurrency-check.sd`): fresh/cooldown/post-cooldown waves elect 1/0/1/0 winners; 8 concurrent rotated-kid calls fail closed inside the cooldown; one winner refreshes and stores key2 after the cooldown while 7 stale calls stay fail-closed; expired cache with provider unreachable returns rc=0. Evidence `build/jwks-concurrency-latest.txt`.
 - [ ] Confirm Entra ID/OIDC configuration with the customer's IT team.
 - [x] Set explicit Codekeep parser and socket limits: 16 KiB headers, 64 KiB body, 5-second read deadline, and 30-second write deadline.
 - [x] Wire SIGINT/SIGTERM into Codekeep and wait for active bounded-pool workers before exit; compile the service with a maximum of eight workers.
@@ -405,9 +405,9 @@ LDAP/SAML/generic OAuth adapters without a concrete customer requirement.
 - [x] Add cryptographic request IDs, X-Request-ID responses, and JSON request-completion logs to the hello consumer, generated auth starter, and Codekeep through the reusable formatter.
 - [x] Exercise generated-starter OIDC against a disposable local HTTPS provider
       fixture and PostgreSQL behind its generated nginx proxy config
-      (`tools/generated-oidc-check.sh`): fresh `new-project.sh` project run
+      (`tools/generated-oidc-check.sd`): fresh `new-project.sd` project run
       through generated migrate/bootstrap/link-identity wrappers and
-      `tools/auth-server.sh`; linked account gave start 302 -> authorize 302 ->
+      `tools/auth-server.sd`; linked account gave start 302 -> authorize 302 ->
       callback 303 with a Secure session cookie -> signed-in home 200 (logout
       form), replayed state gave 400, and unlinked identity callback gave 403
       with denial body, no session cookie, and guest home 200. Evidence
@@ -415,8 +415,8 @@ LDAP/SAML/generic OAuth adapters without a concrete customer requirement.
 - [x] Draft the Linux deployment, upgrade, backup, and restore guide for the generated starter; runtime and recovery validation remain open.
 - [x] Add a generated-starter migrate command and wrapper for pre-deployment schema application; keep startup migration checks idempotent.
 - [x] Add a first-module tutorial covering registry ownership, migrations, route dispatch, and authorization.
-- [x] Validate local install upgrade and the LLM-assisted change workflow in a generated project (`tools/upgrade-llm-check.sh`): release 1 built, migrated, bootstrapped, created demand data, stopped, and backed up (`pg_dump` non-empty); release 2 added a documented forward migration (`demand-priority`) and summary route, ran the LLM_WORKFLOW review steps (CODEMAP/LLM_WORKFLOW present; diff limited to `src/main.sd` and `src/modules/demands.sd`; no secrets/binaries/vendored edits), `tools/build.sh` package verify/check/build, and `seed_web_test.sd` `--check`/compile/run; explicit `tools/migrate.sh` preserved the version 1 checksum, added version 2 checksummed row and `priority` column with default 0, kept users=1/demands=1; `current` symlink switched to release 2, health both 200, the release 1 session cookie kept working (200), pre-upgrade demand remained listed, guest summary returned 401, signed-in summary returned `{"count":1}` before and `{"count":2}` after a new post-upgrade demand write, and SIGTERM shutdown was clean; acceptance remains a human diff review. Evidence `build/upgrade-llm-latest.txt`.
-- [x] Verify graceful shutdown and bounded concurrency locally at runtime: `tools/load-test.sh` 3200/3200 ok, p95 13 ms, peak RSS 13 MiB, slow-client fast request 200, excess-concurrency answered, SIGTERM in-flight request 200 with clean exit (`build/load-latest.txt`); `tools/deploy-validation.sh` build/migrate/bootstrap/health/login/clean shutdown/backup-restore/restart all green (`build/deploy-validation-latest.txt`); `tools/pg-concurrency-check.sh` account status/session race green (`build/pg-concurrency-latest.txt`).
+- [x] Validate local install upgrade and the LLM-assisted change workflow in a generated project (`tools/upgrade-llm-check.sd`): release 1 built, migrated, bootstrapped, created demand data, stopped, and backed up (`pg_dump` non-empty); release 2 added a documented forward migration (`demand-priority`) and summary route, ran the LLM_WORKFLOW review steps (CODEMAP/LLM_WORKFLOW present; diff limited to `src/main.sd` and `src/modules/demands.sd`; no secrets/binaries/vendored edits), `tools/build.sd` package verify/check/build, and `seed_web_test.sd` `--check`/compile/run; explicit `tools/migrate.sd` preserved the version 1 checksum, added version 2 checksummed row and `priority` column with default 0, kept users=1/demands=1; `current` symlink switched to release 2, health both 200, the release 1 session cookie kept working (200), pre-upgrade demand remained listed, guest summary returned 401, signed-in summary returned `{"count":1}` before and `{"count":2}` after a new post-upgrade demand write, and SIGTERM shutdown was clean; acceptance remains a human diff review. Evidence `build/upgrade-llm-latest.txt`.
+- [x] Verify graceful shutdown and bounded concurrency locally at runtime: `tools/load-test.sd` 3200/3200 ok, p95 13 ms, peak RSS 13 MiB, slow-client fast request 200, excess-concurrency answered, SIGTERM in-flight request 200 with clean exit (`build/load-latest.txt`); `tools/deploy-validation.sd` build/migrate/bootstrap/health/login/clean shutdown/backup-restore/restart all green (`build/deploy-validation-latest.txt`); `tools/pg-concurrency-check.sd` account status/session race green (`build/pg-concurrency-latest.txt`).
 - [ ] Validate production-scale load and target-environment operations (production hardware/proxy/DNS/TLS, systemd confinement, target-distribution install/upgrade, backup retention, restore timing, rollback plan) with the deployment/infrastructure owner; tracked as gate A9 in `docs/APPROVALS.md`.
 
 ## Later — production and enterprise evolution

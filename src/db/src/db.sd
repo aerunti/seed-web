@@ -1,3 +1,4 @@
+import "../../crt/src/crt.sd";
 // db.sd - shared value and result types for the Seed database clients.
 //
 // Drivers (sqlite, postgres, mysql) return a DbResult. A cell is tagged by
@@ -12,8 +13,8 @@
 
 // Shared C runtime helpers so packages that need C strings/memory do not
 // declare duplicate extern symbols when they are imported together.
-extern fn strlen(s: ptr u8) -> int from "libc.so.6";
-extern fn memcpy(dst: ptr u8, src: ptr u8, n: int) -> ptr u8 from "libc.so.6";
+
+
 
 pub fn db_cstr_len(s: ptr u8) -> int {
   unsafe { return strlen(s); }

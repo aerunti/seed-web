@@ -1,0 +1,95 @@
+#!/usr/bin/env seed
+// Disposable PostgreSQL migration-ledger verification (replaces
+// tools/pg-migrations-check.sd) for the wire and libpq drivers.
+
+import "std.os";
+import "support/test_support.sd";
+
+let G_WORK = "";
+let G_PG = "seedweb-migrations-pg";
+
+fn cleanup() {
+  if len(G_PG) > 0 { ts_podman_rm(G_PG); G_PG = ""; }
+  if len(G_WORK) > 0 {
+    let ignored = ts_rm_rf(G_WORK);
+    G_WORK = "";
+  }
+}
+
+fn fail(msg: string) {
+  print("pg-migrations: FAIL - " + msg);
+  cleanup();
+  exit(1);
+}
+
+fn main() {
+  let ws = ts_detect_ws();
+  if len(ws) == 0 { die("run from the Seed workspace"); }
+  let project = ts_detect_project(ws, "seed-web");
+  if len(project) == 0 { die("SeedWeb project root not found"); }
+  let seedc = ts_seedc(ws);
+  let image = ts_pg_image();
+  match fs_temp_dir("seedweb-migrations-") {
+    Result.Ok(path) => { G_WORK = ts_slash(path); }
+    Result.Err(error) => { fail("cannot create work dir: " + error); }
+  }
+  let work = G_WORK;
+  let build_dir = project + "/build";
+  if !fs_is_dir(build_dir) { let ignored = fs_mkdir(build_dir); }
+  let result_file = build_dir + "/pg-migrations-latest.txt";
+  if ts_port_in_use(5432) {
+    fail("loopback port 5432 is in use; stop the owning service first");
+  }
+  print("pg-migrations: starting disposable PostgreSQL");
+  let start_err = "";
+  if !ts_podman_start_pg(G_PG, image, 5432, ref start_err) { fail(start_err); }
+  if !ts_wait_pg(G_PG, "seed", "seed", 90) {
+    fail("PostgreSQL container did not become ready");
+  }
+  print("pg-migrations: building live test");
+  let test_bin = work + "/migrations_live_test";
+  let compile_err = "";
+  if !ts_compile(seedc,
+      ws + "/seed-libs/postgres/tests/migrations_live_test.sd", test_bin,
+      ref compile_err) {
+    fail("live migration test build failed: " + compile_err);
+  }
+  print("pg-migrations: running legacy ledger, checksum mismatch, and rollback checks");
+  let args = List[string]();
+  push(ref args, test_bin);
+  push(ref args, "127.0.0.1");
+  push(ref args, "5432");
+  push(ref args, "seed");
+  push(ref args, "seed");
+  push(ref args, "seed");
+  let log_path = work + "/test.log";
+  let pid = 0;
+  let no_env = List[string]();
+  let spawn_err = ts_spawn_log(args, project, no_env, log_path, ref pid);
+  if len(spawn_err) > 0 { fail("live migration test spawn failed: " + spawn_err); }
+  let rc = proc_wait_timeout(pid, 180000);
+  let log = ts_read_or(log_path, "");
+  if rc != 0 {
+    print(log);
+    fail("live migration test failed (status " + str(rc) + ")");
+  }
+  print(log);
+  let needles = List[string]();
+  push(ref needles, "old_ledger_wire=upgraded_checksum_column=1 legacy_row_preserved=1 followup_applied=1");
+  push(ref needles, "old_ledger_libpq=upgraded_checksum_column=1 legacy_row_preserved=1 followup_applied=1");
+  push(ref needles, "checksum_mismatch=wire_rejected=1 libpq_rejected=1");
+  push(ref needles, "migration_rollback=wire_absent=1 libpq_absent=1 ledger_rows=0 retries_applied=2");
+  let i = 0;
+  while i < len(needles) {
+    let needle = get(ref needles, i);
+    if !text_contains(log, needle) { fail("missing expected result: " + needle); }
+    i = i + 1;
+  }
+  let record = "pg-migrations " + ts_now_iso() + "\n" + log;
+  if len(log) == 0 || byte_at(log, len(log) - 1) != 10 { record = record + "\n"; }
+  record = record + "result=ok\n";
+  write_file(result_file, record);
+  print(text_trim(record));
+  print("pg-migrations: ok (recorded in " + result_file + ")");
+  cleanup();
+}

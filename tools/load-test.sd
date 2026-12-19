@@ -1,0 +1,491 @@
+#!/usr/bin/env seed
+// Framework load harness for SeedWeb (replaces tools/load-test.sd):
+// concurrent keep-alive load, percentiles/RSS/error gates, wrk cross-check,
+// slow client, excess concurrency, and graceful SIGTERM shutdown.
+// Usage: load-test [clients] [requests-per-client]
+
+import "std.os";
+import "support/test_support.sd";
+
+let G_WORK = "";
+let G_PG = "seedweb-load-pg";
+let G_SERVER_PID = 0;
+let G_PROJECT = "";
+let G_WS = "";
+let G_SEEDC = "";
+let G_PORT = 18200;
+
+fn cleanup() {
+  if G_SERVER_PID > 0 {
+    let ignored = proc_kill(G_SERVER_PID, 9);
+    let ignored_wait = proc_wait_timeout(G_SERVER_PID, 500);
+    G_SERVER_PID = 0;
+  }
+  if len(G_PG) > 0 { ts_podman_rm(G_PG); }
+  if len(G_WORK) > 0 {
+    let ignored = ts_rm_rf(G_WORK);
+    G_WORK = "";
+  }
+}
+
+fn fail(msg: string) {
+  print("load-test: " + msg);
+  cleanup();
+  exit(1);
+}
+
+fn wait_http(url: string, limit: int) -> bool {
+  let attempt = 0;
+  while attempt < limit {
+    let a = List[string]();
+    push(ref a, "curl");
+    push(ref a, "-s");
+    push(ref a, "-o");
+    push(ref a, "/dev/null");
+    push(ref a, "--max-time");
+    push(ref a, "2");
+    push(ref a, url);
+    if ts_run_status(a) == 0 { return true; }
+    sleep_ms(500);
+    attempt = attempt + 1;
+  }
+  return false;
+}
+
+fn split_ws(line: string, ref out: List[string]) {
+  ts_split_ws(line, ref out);
+}
+
+fn proc_field_mib(pid: int, field: string) -> int {
+  let text = ts_read_or("/proc/" + str(pid) + "/status", "");
+  let start = 0;
+  let i = 0;
+  while i <= len(text) {
+    if i == len(text) || byte_at(text, i) == 10 {
+      let line = text[start .. i];
+      if text_starts_with(line, field) {
+        let p = len(field);
+        while p < len(line) && (byte_at(line, p) == 32 || byte_at(line, p) == 9) {
+          p = p + 1;
+        }
+        let q = p;
+        while q < len(line) && byte_at(line, q) >= 48 && byte_at(line, q) <= 57 {
+          q = q + 1;
+        }
+        if q > p { return int(line[p .. q]) / 1024; }
+      }
+      start = i + 1;
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+
+fn read_hist(path: string, ref buckets: List[int], ref out_ok: int,
+    ref out_bad: int, ref out_err: int, ref out_total: int) {
+  let text = ts_read_or(path, "");
+  let start = 0;
+  let i = 0;
+  while i <= len(text) {
+    if i == len(text) || byte_at(text, i) == 10 {
+      let toks = List[string]();
+      split_ws(text[start .. i], ref toks);
+      if len(toks) >= 2 {
+        let kind = get(ref toks, 0);
+        if kind == "ok" { out_ok = out_ok + int(get(ref toks, 1)); }
+        else if kind == "bad" { out_bad = out_bad + int(get(ref toks, 1)); }
+        else if kind == "err" { out_err = out_err + int(get(ref toks, 1)); }
+        else if kind == "b" && len(toks) >= 3 {
+          let ms = int(get(ref toks, 1));
+          let count = int(get(ref toks, 2));
+          if ms < 0 { ms = 0; }
+          if ms > 1000 { ms = 1000; }
+          set(ref buckets, ms, get(ref buckets, ms) + count);
+          out_total = out_total + count;
+        }
+      }
+      start = i + 1;
+    }
+    i = i + 1;
+  }
+}
+
+fn curl_capture_code(args: List[string]) -> string {
+  let out = "";
+  let err = "";
+  let status = 0;
+  ts_run_args(args, ref out, ref err, ref status);
+  return text_trim(out);
+}
+
+fn fast_request_code(url: string, max_time: string) -> string {
+  let a = List[string]();
+  push(ref a, "curl");
+  push(ref a, "-s");
+  push(ref a, "-o");
+  push(ref a, "/dev/null");
+  push(ref a, "-w");
+  push(ref a, "%{http_code}");
+  push(ref a, "--max-time");
+  push(ref a, max_time);
+  push(ref a, url);
+  let out = "";
+  let err = "";
+  let status = 0;
+  ts_run_args(a, ref out, ref err, ref status);
+  return text_trim(out);
+}
+
+fn main() {
+  let arguments = args();
+  let clients = 8;
+  let requests = 400;
+  if len(arguments) > 0 { clients = int(get(ref arguments, 0)); }
+  if len(arguments) > 1 { requests = int(get(ref arguments, 1)); }
+  G_WS = ts_detect_ws();
+  if len(G_WS) == 0 { die("run from the Seed workspace"); }
+  G_PROJECT = ts_detect_project(G_WS, "seed-web");
+  if len(G_PROJECT) == 0 { die("SeedWeb project root not found"); }
+  G_SEEDC = ts_seedc(G_WS);
+  let image = ts_pg_image();
+  let given_port = env("SEEDWEB_LOAD_PORT");
+  if len(given_port) > 0 { G_PORT = int(given_port); }
+  match fs_temp_dir("seedweb-load-") {
+    Result.Ok(path) => { G_WORK = ts_slash(path); }
+    Result.Err(error) => { fail("cannot create work dir: " + error); }
+  }
+  let work = G_WORK;
+  let build_dir = G_PROJECT + "/build";
+  if !fs_is_dir(build_dir) { let ignored = fs_mkdir(build_dir); }
+  let result_file = build_dir + "/load-latest.txt";
+  print("load-test: starting PostgreSQL container");
+  if ts_port_in_use(5432) {
+    fail("loopback port 5432 is in use; stop the owning service first");
+  }
+  let start_err = "";
+  if !ts_podman_start_pg(G_PG, image, 5432, ref start_err) { fail(start_err); }
+  if !ts_wait_pg(G_PG, "seed", "seed", 90) {
+    fail("PostgreSQL container did not become ready");
+  }
+  print("load-test: building auth server and load client");
+  let compile_err = "";
+  if !ts_compile(G_SEEDC, G_PROJECT + "/examples/auth_server/main.sd",
+      work + "/auth_server", ref compile_err) {
+    fail("auth server build failed: " + compile_err);
+  }
+  if !ts_compile(G_SEEDC, G_PROJECT + "/tools/load_client.sd",
+      work + "/load_client", ref compile_err) {
+    fail("load client build failed: " + compile_err);
+  }
+  if ts_port_in_use(G_PORT) {
+    fail("loopback port " + str(G_PORT) + " is in use; stop the owning service first");
+  }
+  let conninfo = "host=127.0.0.1 port=5432 dbname=seed user=seed password=seed sslmode=disable connect_timeout=3";
+  print("load-test: starting SeedWeb auth server on 127.0.0.1:" + str(G_PORT));
+  let server_log = work + "/server.log";
+  let sa = List[string]();
+  push(ref sa, work + "/auth_server");
+  push(ref sa, str(G_PORT));
+  push(ref sa, conninfo);
+  push(ref sa, "false");
+  push(ref sa, "");
+  push(ref sa, "");
+  push(ref sa, "16384");
+  push(ref sa, "65536");
+  push(ref sa, "5000");
+  push(ref sa, "30000");
+  let so = proc_spawn_options_new();
+  so.cwd = G_PROJECT;
+  so.stdout = server_log;
+  match proc_spawn(sa, ref so) {
+    Result.Ok(pid) => { G_SERVER_PID = pid; }
+    Result.Err(error) => { fail("server spawn: " + error); }
+  }
+  let base = "http://127.0.0.1:" + str(G_PORT);
+  if !wait_http(base + "/health/live", 40) {
+    fail("server did not become live: " + ts_read_or(server_log, ""));
+  }
+  if !wait_http(base + "/health/ready", 20) {
+    fail("server did not become database-ready: " + ts_read_or(server_log, ""));
+  }
+  let warm = List[string]();
+  push(ref warm, "curl");
+  push(ref warm, "-s");
+  push(ref warm, "-o");
+  push(ref warm, "/dev/null");
+  push(ref warm, base + "/login");
+  let ignored = ts_run_status(warm);
+  warm = List[string]();
+  push(ref warm, "curl");
+  push(ref warm, "-s");
+  push(ref warm, "-o");
+  push(ref warm, "/dev/null");
+  push(ref warm, base + "/health/ready");
+  ignored = ts_run_status(warm);
+  let rss_before = proc_field_mib(G_SERVER_PID, "VmRSS:");
+  print("load-test: driving " + str(clients) + " clients x " +
+    str(requests) + " requests");
+  let pids = List[int]();
+  let i = 1;
+  while i <= clients {
+    let path = "/login";
+    if i % 2 == 0 { path = "/health/ready"; }
+    let a = List[string]();
+    push(ref a, work + "/load_client");
+    push(ref a, str(G_PORT));
+    push(ref a, path);
+    push(ref a, str(requests));
+    push(ref a, work + "/h" + str(i) + ".txt");
+    let o = proc_spawn_options_new();
+    o.cwd = G_PROJECT;
+    o.stdout = work + "/c" + str(i) + ".log";
+    match proc_spawn(a, ref o) {
+      Result.Ok(pid) => { push(ref pids, pid); }
+      Result.Err(error) => { fail("load client spawn: " + error); }
+    }
+    i = i + 1;
+  }
+  let client_failed = false;
+  i = 0;
+  while i < len(pids) {
+    if proc_wait_timeout(get(ref pids, i), 180000) != 0 { client_failed = true; }
+    i = i + 1;
+  }
+  if client_failed { fail("a load client failed or timed out"); }
+  let rss_after = proc_field_mib(G_SERVER_PID, "VmRSS:");
+  if !proc_alive(G_SERVER_PID) {
+    fail("server died under load: " + ts_read_or(server_log, ""));
+  }
+  let buckets = List[int]();
+  let b = 0;
+  while b <= 1000 { push(ref buckets, 0); b = b + 1; }
+  let ok = 0;
+  let bad = 0;
+  let err_count = 0;
+  let total = 0;
+  i = 1;
+  while i <= clients {
+    read_hist(work + "/h" + str(i) + ".txt", ref buckets, ref ok, ref bad,
+      ref err_count, ref total);
+    i = i + 1;
+  }
+  if total == 0 { fail("no latency samples recorded"); }
+  let p50 = 0;
+  let p95 = 0;
+  let p99 = 0;
+  let f50 = false;
+  let f95 = false;
+  let f99 = false;
+  let cum = 0;
+  b = 0;
+  while b <= 1000 {
+    let count = get(ref buckets, b);
+    if count > 0 {
+      cum = cum + count;
+      if !f50 && cum * 100 >= 50 * total { p50 = b; f50 = true; }
+      if !f95 && cum * 100 >= 95 * total { p95 = b; f95 = true; }
+      if !f99 && cum * 100 >= 99 * total { p99 = b; f99 = true; }
+    }
+    b = b + 1;
+  }
+  let summary = "samples=" + str(total) + " ok=" + str(ok) + " bad=" +
+    str(bad) + " err=" + str(err_count) + " p50=" + str(p50) + "ms p95=" +
+    str(p95) + "ms p99=" + str(p99) + "ms";
+  print("load-test: " + summary);
+  let peak = proc_field_mib(G_SERVER_PID, "VmHWM:");
+  if p95 > 50 { fail("p95 " + str(p95) + "ms exceeds 50ms"); }
+  if peak > 512 { fail("peak RSS " + str(peak) + "MiB exceeds 512MiB"); }
+  let baderr = bad + err_count;
+  if baderr * 100 > total {
+    fail("error rate " + str(baderr) + "/" + str(total) + " exceeds 1%");
+  }
+  if len(proc_which("wrk")) > 0 {
+    print("load-test: wrk cross-check (10 s)");
+    let wa = List[string]();
+    push(ref wa, "wrk");
+    push(ref wa, "-t2");
+    push(ref wa, "-c20");
+    push(ref wa, "-d10s");
+    push(ref wa, base + "/login");
+    let wo = proc_options_new();
+    let wr = proc_capture(wa, ref wo);
+    let wstart = 0;
+    let wi = 0;
+    while wi <= len(wr.stdout) {
+      if wi == len(wr.stdout) || byte_at(wr.stdout, wi) == 10 {
+        let line = text_trim(wr.stdout[wstart .. wi]);
+        if text_contains(line, "Requests/sec") ||
+           text_contains(line, "Latency") ||
+           text_contains(line, "Non-2xx") ||
+           text_contains(line, "Socket errors") {
+          print("  " + line);
+        }
+        wstart = wi + 1;
+      }
+      wi = wi + 1;
+    }
+  }
+  let hold_py = "import socket,sys,time\n" +
+    "port=int(sys.argv[1]); count=int(sys.argv[2]); hold=float(sys.argv[3])\n" +
+    "socks=[]\n" +
+    "for _ in range(count):\n" +
+    " s=socket.create_connection((\"127.0.0.1\",port),timeout=5)\n" +
+    " s.sendall(b\"GET /login HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\n\")\n" +
+    " socks.append(s)\n" +
+    "print(\"READY\",flush=True)\n" +
+    "time.sleep(hold)\n" +
+    "for s in socks: s.close()\n";
+  print("load-test: holding one slow connection during a fast request");
+  let h1 = List[string]();
+  push(ref h1, "python3");
+  push(ref h1, "-c");
+  push(ref h1, hold_py);
+  push(ref h1, str(G_PORT));
+  push(ref h1, "1");
+  push(ref h1, "2.0");
+  let h1log = work + "/hold1.log";
+  let ho = proc_spawn_options_new();
+  ho.stdout = h1log;
+  let hp = 0;
+  match proc_spawn(h1, ref ho) {
+    Result.Ok(pid) => { hp = pid; }
+    Result.Err(error) => { fail("slow client spawn: " + error); }
+  }
+  if !wait_token(h1log, "READY", 100) { fail("slow client helper did not start"); }
+  let fast1 = fast_request_code(base + "/health/live", "10");
+  print("load-test: fast request during a slow client: " + fast1);
+  if fast1 != "200" { fail("fast request failed during a slow client"); }
+  let ignored_h1 = proc_wait_timeout(hp, 10000);
+  print("load-test: holding 8 slow connections (worker pool size) for 3 s");
+  let h8 = List[string]();
+  push(ref h8, "python3");
+  push(ref h8, "-c");
+  push(ref h8, hold_py);
+  push(ref h8, str(G_PORT));
+  push(ref h8, "8");
+  push(ref h8, "3.0");
+  let h8log = work + "/hold8.log";
+  let h8o = proc_spawn_options_new();
+  h8o.stdout = h8log;
+  let hp8 = 0;
+  match proc_spawn(h8, ref h8o) {
+    Result.Ok(pid) => { hp8 = pid; }
+    Result.Err(error) => { fail("excess concurrency helper spawn: " + error); }
+  }
+  if !wait_token(h8log, "READY", 100) { fail("excess concurrency helper did not start"); }
+  sleep_ms(1000);
+  let fast2 = fast_request_code(base + "/health/live", "20");
+  print("load-test: fast request with excess concurrency: " + fast2);
+  if fast2 != "200" { fail("fast request failed under excess concurrency"); }
+  let ignored_h8 = proc_wait_timeout(hp8, 15000);
+  if !proc_alive(G_SERVER_PID) {
+    fail("server died under excess concurrency: " + ts_read_or(server_log, ""));
+  }
+  print("load-test: graceful shutdown with an in-flight request");
+  let inflight_out = work + "/inflight.response";
+  let inflight_py = "import socket,sys,time\n" +
+    "port=int(sys.argv[1]); out=sys.argv[2]\n" +
+    "s=socket.create_connection((\"127.0.0.1\",port),timeout=5)\n" +
+    "s.sendall(b\"GET /login HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\n\")\n" +
+    "print(\"READY\",flush=True)\n" +
+    "time.sleep(2.0)\n" +
+    "s.sendall(b\"\\r\\n\")\n" +
+    "s.settimeout(15)\n" +
+    "data=b\"\"\n" +
+    "while b\"\\n\" not in data:\n" +
+    " chunk=s.recv(4096)\n" +
+    " if not chunk: break\n" +
+    " data+=chunk\n" +
+    "open(out,\"w\").write(data.split(b\"\\n\",1)[0].decode(\"utf-8\",\"replace\"))\n" +
+    "s.close()\n";
+  let ia = List[string]();
+  push(ref ia, "python3");
+  push(ref ia, "-c");
+  push(ref ia, inflight_py);
+  push(ref ia, str(G_PORT));
+  push(ref ia, inflight_out);
+  let inflight_log = work + "/inflight.log";
+  let io = proc_spawn_options_new();
+  io.stdout = inflight_log;
+  let ip = 0;
+  match proc_spawn(ia, ref io) {
+    Result.Ok(pid) => { ip = pid; }
+    Result.Err(error) => { fail("in-flight helper spawn: " + error); }
+  }
+  if !wait_token(inflight_log, "READY", 100) {
+    fail("in-flight helper did not start");
+  }
+  sleep_ms(200);
+  let ignored_term = proc_kill(G_SERVER_PID, 15);
+  sleep_ms(500);
+  let ignored_inflight = proc_wait_timeout(ip, 20000);
+  let inflight_line = first_line(ts_read_or(inflight_out, ""));
+  print("load-test: in-flight response after SIGTERM: " + inflight_line);
+  if !text_starts_with(inflight_line, "HTTP/1.1 200") {
+    fail("in-flight request did not get a 200 response during shutdown");
+  }
+  let server_exit = 0 - 999;
+  let wait_attempt = 0;
+  while wait_attempt < 40 {
+    let state = proc_try_wait(G_SERVER_PID);
+    if state != 0 - 2 {
+      server_exit = state;
+      wait_attempt = 40;
+    } else {
+      sleep_ms(250);
+      wait_attempt = wait_attempt + 1;
+    }
+  }
+  if server_exit == 0 - 999 {
+    fail("server did not exit after SIGTERM");
+  }
+  G_SERVER_PID = 0;
+  if server_exit != 0 {
+    fail("server exited with " + str(server_exit) + " after SIGTERM");
+  }
+  if !text_contains(ts_read_or(server_log, ""), "stopped cleanly") {
+    fail("server did not report a clean stop: " + ts_read_or(server_log, ""));
+  }
+  let after = List[string]();
+  push(ref after, "curl");
+  push(ref after, "-s");
+  push(ref after, "-o");
+  push(ref after, "/dev/null");
+  push(ref after, "--max-time");
+  push(ref after, "2");
+  push(ref after, base + "/health/live");
+  if ts_run_status(after) == 0 {
+    fail("server still accepts connections after shutdown");
+  }
+  let record = "load-test " + ts_now_iso() + "\n" +
+    "clients=" + str(clients) + " requests_per_client=" + str(requests) + "\n" +
+    summary + "\n" +
+    "rss_before=" + str(rss_before) + "MiB rss_after=" + str(rss_after) +
+    "MiB peak_rss=" + str(peak) + "MiB\n" +
+    "slow_client_fast_request=" + fast1 + "\n" +
+    "graceful_shutdown=ok\n";
+  write_file(result_file, record);
+  print(text_trim(record));
+  cleanup();
+  print("load-test: ok (recorded in " + result_file + ")");
+}
+
+fn wait_token(path: string, token: string, attempts: int) -> bool {
+  let i = 0;
+  while i < attempts {
+    if text_contains(ts_read_or(path, ""), token) { return true; }
+    sleep_ms(50);
+    i = i + 1;
+  }
+  return false;
+}
+
+fn first_line(text: string) -> string {
+  let i = 0;
+  while i < len(text) && byte_at(text, i) != 10 { i = i + 1; }
+  let line = text[0 .. i];
+  if len(line) > 0 && byte_at(line, len(line) - 1) == 13 {
+    line = line[0 .. len(line) - 1];
+  }
+  return line;
+}

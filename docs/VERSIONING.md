@@ -11,16 +11,16 @@ a stability guarantee. The implementation is assembled from separately versioned
 packages in seed-libs.
 
 seed.lock records exact dependency versions and file digests for reproducible
-resolution. tools/vendor.sh copies selected library sources into src/ and writes
+resolution. tools/vendor.sd copies selected library sources into src/ and writes
 VENDORED with source revisions and package content digests. For a reproducible
 checkout, update the dependency lock and vendor snapshot together, then run
 dependency verification and a clean build. A package version alone does not
 identify the source without the matching lock and vendor metadata.
 
-`tools/publish-bundle.sh` freezes the current dependency closure into an
+`tools/publish-bundle.sd` freezes the current dependency closure into an
 experimental offline bundle (`seedweb-<version>.tar.gz` + `.sha256`): `index.json`
 records each package version and directory digest, `checksums.sha256` covers
-every bundle file, and `tools/publish-bundle.sh` builds and runs a clean subject
+every bundle file, and `tools/publish-bundle.sd` builds and runs a clean subject
 consumer plus verifies tamper rejection. Bundle verification still requires
 explicit path dependencies in the consumer; a network registry/resolver and
 stable compatibility guarantee are not implemented and remain gated by policy

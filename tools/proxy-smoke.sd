@@ -1,0 +1,362 @@
+#!/usr/bin/env seed
+// SeedWeb reverse-proxy smoke test (Phase 3):
+// builds examples/hello/main.sd, serves it on loopback :18181, and verifies
+// through usher, nginx, Apache httpd and Caddy that GET / returns the SeedWeb
+// home page and GET /demandas returns 403 for an unauthenticated guest.
+// Usage: proxy-smoke.sd [usher|nginx|apache|caddy|all]
+
+import "std.os";
+import "support/test_support.sd";
+
+let G_HERE = "";
+let G_WS = "";
+let G_SEEDC = "";
+let G_USHER = "";
+let G_WORK = "";
+let G_HELLO_PID = 0;
+let G_BACKEND_PORT = 18181;
+let G_HELLO_ERR = "";
+
+fn cleanup() {
+  if G_HELLO_PID > 0 {
+    let ignored = proc_kill(G_HELLO_PID, 15);
+    let ignored_wait = proc_wait_timeout(G_HELLO_PID, 1000);
+    G_HELLO_PID = 0;
+  }
+  ts_podman_rm("seedweb-proxy-nginx");
+  ts_podman_rm("seedweb-proxy-apache");
+  ts_podman_rm("seedweb-proxy-caddy");
+  if len(G_WORK) > 0 {
+    let ignored_rm = ts_rm_rf(G_WORK);
+    G_WORK = "";
+  }
+}
+
+fn fail(msg: string) {
+  print("error: " + msg);
+  cleanup();
+  exit(1);
+}
+
+fn has_at(text: string, pos: int, lit: string) -> bool {
+  if pos < 0 || pos + len(lit) > len(text) { return false; }
+  let i = 0;
+  while i < len(lit) {
+    if byte_at(text, pos + i) != byte_at(lit, i) { return false; }
+    i = i + 1;
+  }
+  return true;
+}
+
+fn replace_all(text: string, from: string, to: string) -> string {
+  let out = Buf();
+  let i = 0;
+  while i < len(text) {
+    if has_at(text, i, from) {
+      let j = 0;
+      while j < len(to) { append_u8(ref out, byte_at(to, j)); j = j + 1; }
+      i = i + len(from);
+    } else {
+      append_u8(ref out, byte_at(text, i));
+      i = i + 1;
+    }
+  }
+  return str(bytes(out));
+}
+
+fn tail_lines(text: string, max_lines: int) -> string {
+  let count = 0;
+  let i = len(text) - 1;
+  while i >= 0 && count <= max_lines {
+    if byte_at(text, i) == 10 { count = count + 1; }
+    i = i - 1;
+  }
+  if i < 0 { return text; }
+  return text[i + 1 .. len(text)];
+}
+
+fn curl_status(args: List[string]) -> int {
+  return ts_run_status(args);
+}
+
+fn curl_body(url: string, ref out_body: string) -> int {
+  let a = List[string]();
+  push(ref a, "curl"); push(ref a, "-sk"); push(ref a, "--max-time");
+  push(ref a, "10"); push(ref a, url);
+  let o = ""; let e = ""; let s = 0;
+  ts_run_args(a, ref o, ref e, ref s);
+  out_body = o;
+  return s;
+}
+
+fn curl_code(url: string, ref out_code: string) -> int {
+  let a = List[string]();
+  push(ref a, "curl"); push(ref a, "-sk"); push(ref a, "-o");
+  push(ref a, "/dev/null"); push(ref a, "-w"); push(ref a, "%{http_code}");
+  push(ref a, "--max-time"); push(ref a, "10"); push(ref a, url);
+  let o = ""; let e = ""; let s = 0;
+  ts_run_args(a, ref o, ref e, ref s);
+  out_code = text_trim(o);
+  return s;
+}
+
+fn start_hello() -> bool {
+  let attempt = 0;
+  while attempt < 35 {
+    let o = proc_spawn_options_new();
+    o.cwd = G_WORK;
+    o.stdout = G_WORK + "/hello.log";
+    let a = List[string]();
+    push(ref a, G_WORK + "/hello");
+    push(ref a, str(G_BACKEND_PORT));
+    let pid = 0;
+    match proc_spawn(a, ref o) {
+      Result.Ok(p) => { pid = p; }
+      Result.Err(error) => { G_HELLO_ERR = "hello spawn: " + error; return false; }
+    }
+    G_HELLO_PID = pid;
+    sleep_ms(400);
+    let state = proc_try_wait(G_HELLO_PID);
+    if state != 0 - 2 {
+      G_HELLO_PID = 0;
+      sleep_ms(2000);
+      attempt = attempt + 1;
+      continue;
+    }
+    let c = List[string]();
+    push(ref c, "curl"); push(ref c, "-s"); push(ref c, "-o");
+    push(ref c, "/dev/null"); push(ref c, "--max-time"); push(ref c, "2");
+    push(ref c, "http://127.0.0.1:" + str(G_BACKEND_PORT) + "/");
+    if curl_status(c) == 0 { return true; }
+    let ignored_kill = proc_kill(G_HELLO_PID, 9);
+    let ignored_wait = proc_wait_timeout(G_HELLO_PID, 500);
+    G_HELLO_PID = 0;
+    sleep_ms(500);
+    attempt = attempt + 1;
+  }
+  return false;
+}
+
+fn stop_hello() {
+  if G_HELLO_PID > 0 {
+    let ignored = proc_kill(G_HELLO_PID, 15);
+    let ignored_wait = proc_wait_timeout(G_HELLO_PID, 1000);
+    G_HELLO_PID = 0;
+  }
+}
+
+fn check_proxy(label: string, base: string) -> bool {
+  let body = "";
+  let rc = curl_body(base + "/", ref body);
+  if rc != 0 || !text_contains(body, "SeedWeb funcionando") {
+    print("error: " + label + " GET / did not return the home page: " + body);
+    return false;
+  }
+  let code = "";
+  let ignored = curl_code(base + "/demandas", ref code);
+  if code != "403" {
+    print("error: " + label + " GET /demandas expected 403, got " + code);
+    return false;
+  }
+  print("proxy-smoke: " + label + " ok");
+  return true;
+}
+
+fn test_usher() -> bool {
+  if !file_exists(G_USHER) {
+    print("error: usher binary missing at " + G_USHER);
+    return false;
+  }
+  let conf = replace_all(read_file(G_HERE + "/proxy/usher.conf"), "__CERT__", G_WORK + "/cert.pem");
+  conf = replace_all(conf, "__KEY__", G_WORK + "/key.pem");
+  write_file(G_WORK + "/usher.conf", conf);
+  if !start_hello() {
+    print("error: hello example did not start");
+    print(ts_read_or(G_WORK + "/hello.log", ""));
+    return false;
+  }
+  let upid = 0;
+  let ready = false;
+  let attempt = 0;
+  while attempt < 35 {
+    let a = List[string]();
+    push(ref a, G_USHER); push(ref a, "19141");
+    push(ref a, G_WORK + "/usher.conf");
+    push(ref a, G_WORK + "/snap.txt");
+    push(ref a, G_WORK + "/ready.txt");
+    let o = proc_spawn_options_new();
+    o.stdout = G_WORK + "/usher.log";
+    o.stderr = G_WORK + "/usher.log";
+    match proc_spawn(a, ref o) {
+      Result.Ok(p) => { upid = p; }
+      Result.Err(error) => {
+        print("error: usher spawn: " + error);
+        stop_hello();
+        return false;
+      }
+    }
+    sleep_ms(400);
+    if !proc_alive(upid) {
+      let ignored = proc_wait_timeout(upid, 1000);
+      upid = 0;
+      sleep_ms(2000);
+      attempt = attempt + 1;
+      continue;
+    }
+    let c = List[string]();
+    push(ref c, "curl"); push(ref c, "-sk"); push(ref c, "-o");
+    push(ref c, "/dev/null"); push(ref c, "--max-time"); push(ref c, "2");
+    push(ref c, "https://127.0.0.1:18091/");
+    if curl_status(c) == 0 {
+      ready = true;
+      attempt = 35;
+    } else {
+      sleep_ms(500);
+      attempt = attempt + 1;
+    }
+  }
+  if !ready {
+    print("error: usher did not start");
+    print(tail_lines(ts_read_or(G_WORK + "/usher.log", ""), 15));
+    if upid > 0 {
+      let ignored = proc_kill(upid, 15);
+      let ignored_wait = proc_wait_timeout(upid, 1000);
+    }
+    stop_hello();
+    return false;
+  }
+  let ok = check_proxy("usher", "https://127.0.0.1:18091");
+  if upid > 0 {
+    let ignored = proc_kill(upid, 15);
+    let ignored_wait = proc_wait_timeout(upid, 1000);
+  }
+  stop_hello();
+  return ok;
+}
+
+fn podman_capture(args: List[string], ref out: string, ref status: int) {
+  let o = proc_options_new();
+  let r = proc_capture(args, ref o);
+  out = r.stdout + r.stderr;
+  status = r.status;
+}
+
+fn test_container(label: string, name: string, image: string,
+    extra_args: List[string]) -> bool {
+  if !start_hello() {
+    print("error: hello example did not start");
+    print(ts_read_or(G_WORK + "/hello.log", ""));
+    return false;
+  }
+  let rm = List[string]();
+  push(ref rm, "podman"); push(ref rm, "rm"); push(ref rm, "-f"); push(ref rm, name);
+  let out = ""; let status = 0;
+  podman_capture(rm, ref out, ref status);
+  let run = List[string]();
+  push(ref run, "podman"); push(ref run, "run"); push(ref run, "-d");
+  push(ref run, "--name"); push(ref run, name);
+  let i = 0;
+  while i < len(extra_args) { push(ref run, get(ref extra_args, i)); i = i + 1; }
+  push(ref run, image);
+  podman_capture(run, ref out, ref status);
+  if status != 0 {
+    print("error: " + label + " container did not start: " + out);
+    stop_hello();
+    return false;
+  }
+  sleep_ms(2000);
+  let ok = false;
+  if label == "nginx" { ok = check_proxy("nginx", "https://127.0.0.1:18090"); }
+  else if label == "apache" { ok = check_proxy("apache", "https://127.0.0.1:18092"); }
+  else if label == "caddy" { ok = check_proxy("caddy", "https://localhost:18093"); }
+  if !ok {
+    let logs = List[string]();
+    push(ref logs, "podman"); push(ref logs, "logs"); push(ref logs, name);
+    let lo = ""; let ls = 0;
+    podman_capture(logs, ref lo, ref ls);
+    print("error: " + label + " container log:");
+    print(tail_lines(lo, 20));
+  }
+  let rm2 = List[string]();
+  push(ref rm2, "podman"); push(ref rm2, "rm"); push(ref rm2, "-f"); push(ref rm2, name);
+  podman_capture(rm2, ref out, ref status);
+  stop_hello();
+  return ok;
+}
+
+fn extra_nginx() -> List[string] {
+  let a = List[string]();
+  push(ref a, "--network"); push(ref a, "host");
+  push(ref a, "-v"); push(ref a, G_HERE + "/proxy/nginx.conf:/etc/nginx/nginx.conf:ro");
+  push(ref a, "-v"); push(ref a, G_WORK + ":/seedweb-proxy:ro");
+  return a;
+}
+
+fn extra_apache() -> List[string] {
+  let a = List[string]();
+  push(ref a, "--network"); push(ref a, "host");
+  push(ref a, "-v"); push(ref a, G_HERE + "/proxy/httpd.conf:/usr/local/apache2/conf/httpd.conf:ro");
+  push(ref a, "-v"); push(ref a, G_WORK + ":/seedweb-proxy:ro");
+  return a;
+}
+
+fn extra_caddy() -> List[string] {
+  let a = List[string]();
+  push(ref a, "--network"); push(ref a, "host");
+  push(ref a, "-v"); push(ref a, G_HERE + "/proxy/Caddyfile:/etc/caddy/Caddyfile:ro");
+  return a;
+}
+
+fn main() {
+  let a = args();
+  let only = "all";
+  if len(a) > 0 { only = get(ref a, 0); }
+  G_HERE = ts_detect_project(ts_detect_ws(), "seed-web");
+  G_WS = ts_detect_ws();
+  if len(G_WS) == 0 || len(G_HERE) == 0 { die("run from the Seed workspace"); }
+  G_SEEDC = ts_seedc(G_WS);
+  G_USHER = env("USHER");
+  if len(G_USHER) == 0 { G_USHER = G_WS + "/build23/usher-bench"; }
+  match fs_temp_dir("seedweb-proxy-") {
+    Result.Ok(path) => { G_WORK = ts_slash(path); }
+    Result.Err(error) => { fail("cannot create work dir: " + error); }
+  }
+  print("proxy-smoke: building hello example");
+  let compile_err = "";
+  if !ts_compile(G_SEEDC, G_HERE + "/examples/hello/main.sd", G_WORK + "/hello",
+      ref compile_err) {
+    fail(compile_err);
+  }
+  let key = G_WORK + "/key.pem";
+  let cert = G_WORK + "/cert.pem";
+  let ssl = List[string]();
+  push(ref ssl, "openssl"); push(ref ssl, "req"); push(ref ssl, "-x509");
+  push(ref ssl, "-newkey"); push(ref ssl, "ec"); push(ref ssl, "-pkeyopt");
+  push(ref ssl, "ec_paramgen_curve:P-256"); push(ref ssl, "-nodes");
+  push(ref ssl, "-keyout"); push(ref ssl, key); push(ref ssl, "-out");
+  push(ref ssl, cert); push(ref ssl, "-days"); push(ref ssl, "2");
+  push(ref ssl, "-subj"); push(ref ssl, "/CN=localhost");
+  push(ref ssl, "-addext"); push(ref ssl, "subjectAltName=DNS:localhost,IP:127.0.0.1");
+  if ts_run_status(ssl) != 0 { fail("openssl certificate generation failed"); }
+  let ok = false;
+  if only == "usher" { ok = test_usher(); }
+  else if only == "nginx" {
+    ok = test_container("nginx", "seedweb-proxy-nginx", "docker.io/library/nginx:alpine", extra_nginx());
+  } else if only == "apache" {
+    ok = test_container("apache", "seedweb-proxy-apache", "docker.io/library/httpd:alpine", extra_apache());
+  } else if only == "caddy" {
+    ok = test_container("caddy", "seedweb-proxy-caddy", "docker.io/library/caddy:2-alpine", extra_caddy());
+  } else if only == "all" {
+    ok = test_usher();
+    if ok { ok = test_container("nginx", "seedweb-proxy-nginx", "docker.io/library/nginx:alpine", extra_nginx()); }
+    if ok { ok = test_container("apache", "seedweb-proxy-apache", "docker.io/library/httpd:alpine", extra_apache()); }
+    if ok { ok = test_container("caddy", "seedweb-proxy-caddy", "docker.io/library/caddy:2-alpine", extra_caddy()); }
+  } else {
+    print("usage: proxy-smoke.sd [usher|nginx|apache|caddy|all]");
+    cleanup();
+    exit(2);
+  }
+  if !ok { cleanup(); exit(1); }
+  print("proxy-smoke: ok (" + only + ")");
+  cleanup();
+}

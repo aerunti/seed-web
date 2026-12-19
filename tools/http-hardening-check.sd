@@ -1,0 +1,465 @@
+#!/usr/bin/env seed
+// HTTP hardening check (replaces tools/http-hardening-check.sd):
+// configurable header/body/read/write limits, slow-client timeout, and a
+// >1 MiB chunked export through the reference auth server and disposable
+// Podman PostgreSQL.
+
+import "std.os";
+import "support/test_support.sd";
+
+let G_WORK = "";
+let G_PG = "seedweb-hardening-pg";
+let G_APP_PID = 0;
+let G_PROJECT = "";
+let G_WS = "";
+let G_SEEDC = "";
+let G_CONNINFO = "host=127.0.0.1 port=5432 dbname=seed user=seed sslmode=disable connect_timeout=3";
+
+fn cleanup() {
+  if G_APP_PID > 0 {
+    let ignored = proc_kill(G_APP_PID, 9);
+    let ignored_wait = proc_wait_timeout(G_APP_PID, 500);
+    G_APP_PID = 0;
+  }
+  if len(G_PG) > 0 { ts_podman_rm(G_PG); }
+  if len(G_WORK) > 0 {
+    let keep = env("SEEDWEB_KEEP_WORK");
+    if keep == "1" {
+      print("http-hardening: kept workdir " + G_WORK);
+    } else {
+      let ignored = ts_rm_rf(G_WORK);
+    }
+    G_WORK = "";
+  }
+}
+
+fn fail(msg: string) {
+  print("http-hardening: FAIL - " + msg);
+  cleanup();
+  exit(1);
+}
+
+fn wait_http(url: string, limit: int) -> bool {
+  let attempt = 0;
+  while attempt < limit {
+    let a = List[string]();
+    push(ref a, "curl");
+    push(ref a, "-s");
+    push(ref a, "-o");
+    push(ref a, "/dev/null");
+    push(ref a, "--max-time");
+    push(ref a, "2");
+    push(ref a, url);
+    if ts_run_status(a) == 0 { return true; }
+    sleep_ms(250);
+    attempt = attempt + 1;
+  }
+  return false;
+}
+
+fn extract_single_quoted(text: string, marker: string) -> string {
+  let at = text_find(text, marker);
+  if at < 0 { return ""; }
+  let start = at + len(marker);
+  let i = start;
+  while i < len(text) && byte_at(text, i) != 39 { i = i + 1; }
+  return text[start .. i];
+}
+
+fn lower_ascii(s: string) -> string {
+  let out = Buf();
+  let i = 0;
+  while i < len(s) {
+    let b = byte_at(s, i);
+    if b >= 65 && b <= 90 { append_u8(ref out, b + 32); }
+    else { append_u8(ref out, b); }
+    i = i + 1;
+  }
+  return str(bytes(out));
+}
+
+fn count_newlines(text: string) -> int {
+  let count = 0;
+  let i = 0;
+  while i < len(text) {
+    if byte_at(text, i) == 10 { count = count + 1; }
+    i = i + 1;
+  }
+  return count;
+}
+
+fn first_line(text: string) -> string {
+  let i = 0;
+  while i < len(text) && byte_at(text, i) != 10 { i = i + 1; }
+  let line = text[0 .. i];
+  if len(line) > 0 && byte_at(line, len(line) - 1) == 13 {
+    line = line[0 .. len(line) - 1];
+  }
+  return line;
+}
+
+fn repeat_char(ch: u8, count: int) -> string {
+  let out = Buf();
+  let i = 0;
+  while i < count { append_u8(ref out, ch); i = i + 1; }
+  return str(bytes(out));
+}
+
+fn curl_code_args(args: List[string]) -> string {
+  let out = "";
+  let err = "";
+  let status = 0;
+  ts_run_args(args, ref out, ref err, ref status);
+  return text_trim(out);
+}
+
+fn http_get_code(url: string) -> string {
+  let a = List[string]();
+  push(ref a, "curl");
+  push(ref a, "-s");
+  push(ref a, "--max-time");
+  push(ref a, "5");
+  push(ref a, "-o");
+  push(ref a, "/dev/null");
+  push(ref a, "-w");
+  push(ref a, "%{http_code}");
+  push(ref a, url);
+  return curl_code_args(a);
+}
+
+fn start_app(log_path: string, port: int, pgpass: string) -> bool {
+  let attempt = 0;
+  while attempt < 75 {
+    let a = List[string]();
+    push(ref a, G_WORK + "/auth_server");
+    push(ref a, str(port));
+    push(ref a, G_CONNINFO);
+    push(ref a, "false");
+    push(ref a, "");
+    push(ref a, "");
+    push(ref a, "4096");
+    push(ref a, "2048");
+    push(ref a, "600");
+    push(ref a, "5000");
+    let o = proc_spawn_options_new();
+    push(ref o.env, "PGPASSFILE=" + pgpass);
+    o.stdout = log_path;
+    let pid = 0;
+    match proc_spawn(a, ref o) {
+      Result.Ok(started) => { pid = started; G_APP_PID = started; }
+      Result.Err(_) => { pid = 0; }
+    }
+    sleep_ms(400);
+    if pid > 0 && proc_alive(pid) {
+      if wait_http("http://127.0.0.1:" + str(port) + "/health/live", 1) {
+        return true;
+      }
+      let ignored = proc_kill(pid, 9);
+      let ignored_wait = proc_wait_timeout(pid, 500);
+      G_APP_PID = 0;
+    } else if pid > 0 {
+      let ignored_wait = proc_wait_timeout(pid, 500);
+      G_APP_PID = 0;
+    }
+    sleep_ms(500);
+    attempt = attempt + 1;
+  }
+  return false;
+}
+
+fn main() {
+  G_WS = ts_detect_ws();
+  if len(G_WS) == 0 { die("run from the Seed workspace"); }
+  G_PROJECT = ts_detect_project(G_WS, "seed-web");
+  if len(G_PROJECT) == 0 { die("SeedWeb project root not found"); }
+  G_SEEDC = ts_seedc(G_WS);
+  let image = ts_pg_image();
+  let app_port = 18287;
+  let given_port = env("SEEDWEB_HARDENING_PORT");
+  if len(given_port) > 0 { app_port = int(given_port); }
+  match fs_temp_dir("seedweb-hardening-") {
+    Result.Ok(path) => { G_WORK = ts_slash(path); }
+    Result.Err(error) => { fail("cannot create work dir: " + error); }
+  }
+  let work = G_WORK;
+  let build_dir = G_PROJECT + "/build";
+  if !fs_is_dir(build_dir) { let ignored = fs_mkdir(build_dir); }
+  let result_file = build_dir + "/http-hardening-latest.txt";
+  let password = "hardening-pass";
+  print("http-hardening: starting disposable PostgreSQL");
+  if ts_port_in_use(5432) {
+    fail("loopback port 5432 is in use; stop the owning service first");
+  }
+  if ts_port_in_use(app_port) {
+    fail("loopback port " + str(app_port) + " is in use; stop the owning service first");
+  }
+  let start_err = "";
+  if !ts_podman_start_pg(G_PG, image, 5432, ref start_err) { fail(start_err); }
+  if !ts_wait_pg(G_PG, "seed", "seed", 90) {
+    fail("PostgreSQL container did not become ready");
+  }
+  let pgpass = work + "/pgpass";
+  write_file(pgpass, "127.0.0.1:5432:seed:seed:seed\n");
+  let ch = List[string]();
+  push(ref ch, "chmod");
+  push(ref ch, "600");
+  push(ref ch, pgpass);
+  if ts_run_status(ch) != 0 { fail("chmod pgpass failed"); }
+  print("http-hardening: building auth server and bootstrap");
+  let compile_err = "";
+  if !ts_compile(G_SEEDC, G_PROJECT + "/examples/auth_server/main.sd",
+      work + "/auth_server", ref compile_err) {
+    fail("auth server build failed: " + compile_err);
+  }
+  if !ts_compile(G_SEEDC, G_PROJECT + "/examples/auth_server/bootstrap.sd",
+      work + "/bootstrap", ref compile_err) {
+    fail("bootstrap build failed: " + compile_err);
+  }
+  print("http-hardening: invalid configured limits must be refused");
+  let ia = List[string]();
+  push(ref ia, work + "/auth_server");
+  push(ref ia, "18288");
+  push(ref ia, G_CONNINFO);
+  push(ref ia, "false");
+  push(ref ia, "");
+  push(ref ia, "");
+  push(ref ia, "70000");
+  push(ref ia, "65536");
+  push(ref ia, "5000");
+  push(ref ia, "30000");
+  let io = proc_spawn_options_new();
+  push(ref io.env, "PGPASSFILE=" + pgpass);
+  io.stdout = work + "/invalid-limits.log";
+  let invalid_pid = 0;
+  match proc_spawn(ia, ref io) {
+    Result.Ok(pid) => {
+      let rc = proc_wait_timeout(pid, 10000);
+      if rc == 0 { fail("invalid max header limit was accepted"); }
+    }
+    Result.Err(error) => { fail("spawn invalid limits: " + error); }
+  }
+  let invalid_log = ts_read_or(work + "/invalid-limits.log", "");
+  if !text_contains(invalid_log, "HTTP limits exceed supported ranges") {
+    fail("invalid limit refusal message missing: " + invalid_log);
+  }
+  print("http-hardening: starting auth server with custom limits");
+  let server_log = work + "/server.log";
+  if !start_app(server_log, app_port, pgpass) {
+    fail("auth server did not start: " + ts_read_or(server_log, ""));
+  }
+  let pw_file = work + "/password.txt";
+  write_file(pw_file, password);
+  let ba = List[string]();
+  push(ref ba, work + "/bootstrap");
+  push(ref ba, G_CONNINFO);
+  push(ref ba, "admin@example.test");
+  push(ref ba, "Admin");
+  let bo = proc_spawn_options_new();
+  push(ref bo.env, "PGPASSFILE=" + pgpass);
+  bo.stdin = pw_file;
+  bo.stdout = work + "/bootstrap.log";
+  match proc_spawn(ba, ref bo) {
+    Result.Ok(pid) => {
+      let rc = proc_wait_timeout(pid, 30000);
+      if rc != 0 {
+        fail("bootstrap failed: " + ts_read_or(work + "/bootstrap.log", "") +
+          ts_read_or(server_log, ""));
+      }
+    }
+    Result.Err(error) => { fail("bootstrap spawn: " + error); }
+  }
+  let seed_sql = "INSERT INTO seedweb_demands (title, description, created_by, created_at) SELECT 'row-' || g, repeat('x', 5000), (SELECT id FROM seedweb_users WHERE email='admin@example.test' ORDER BY id LIMIT 1), 1000 + g FROM generate_series(1, 300) g;";
+  let sa = List[string]();
+  push(ref sa, "podman");
+  push(ref sa, "exec");
+  push(ref sa, G_PG);
+  push(ref sa, "psql");
+  push(ref sa, "-U");
+  push(ref sa, "seed");
+  push(ref sa, "-d");
+  push(ref sa, "seed");
+  push(ref sa, "-q");
+  push(ref sa, "-c");
+  push(ref sa, seed_sql);
+  if ts_run_status(sa) != 0 { fail("seeding demands failed"); }
+  let base = "http://127.0.0.1:" + str(app_port);
+  print("http-hardening: oversized header against 4096-byte limit");
+  let huge = repeat_char(97, 5000);
+  let ha = List[string]();
+  push(ref ha, "curl");
+  push(ref ha, "-s");
+  push(ref ha, "--max-time");
+  push(ref ha, "10");
+  push(ref ha, "-o");
+  push(ref ha, "/dev/null");
+  push(ref ha, "-w");
+  push(ref ha, "%{http_code}");
+  push(ref ha, "-H");
+  push(ref ha, "X-Oversized: " + huge);
+  push(ref ha, base + "/health/live");
+  let header_code = curl_code_args(ha);
+  if header_code != "400" && header_code != "413" &&
+     header_code != "431" && header_code != "000" {
+    fail("oversized header returned " + header_code + " (expected rejection)");
+  }
+  print("http-hardening: oversized header rejected (" + header_code + ")");
+  print("http-hardening: oversized body against 2048-byte limit");
+  let body_file = work + "/big.body";
+  write_file(body_file, repeat_char(97, 4096));
+  let bla = List[string]();
+  push(ref bla, "curl");
+  push(ref bla, "-s");
+  push(ref bla, "--max-time");
+  push(ref bla, "10");
+  push(ref bla, "-o");
+  push(ref bla, "/dev/null");
+  push(ref bla, "-w");
+  push(ref bla, "%{http_code}");
+  push(ref bla, "-X");
+  push(ref bla, "POST");
+  push(ref bla, "-H");
+  push(ref bla, "Content-Type: application/x-www-form-urlencoded");
+  push(ref bla, "--data-binary");
+  push(ref bla, "@" + body_file);
+  push(ref bla, base + "/login");
+  let body_code = curl_code_args(bla);
+  if body_code != "400" && body_code != "413" && body_code != "000" {
+    fail("oversized body returned " + body_code + " (expected rejection)");
+  }
+  print("http-hardening: oversized body rejected (" + body_code + ")");
+  print("http-hardening: slow client must hit the 600 ms read timeout");
+  let py = "import socket,sys,time\n" +
+    "port=int(sys.argv[1])\n" +
+    "s=socket.create_connection((\"127.0.0.1\",port),timeout=5)\n" +
+    "s.sendall(b\"GET /health/live HTTP/1.1\\r\\nHost: localhost\\r\\n\")\n" +
+    "started=time.monotonic()\n" +
+    "s.settimeout(4)\n" +
+    "data=b\"\"\n" +
+    "try:\n" +
+    " while True:\n" +
+    "  chunk=s.recv(4096)\n" +
+    "  if not chunk: break\n" +
+    "  data+=chunk\n" +
+    "  if b\"\\r\\n\\r\\n\" in data: break\n" +
+    "except (socket.timeout,TimeoutError):\n" +
+    " print(\"timeout\"); s.close(); sys.exit(1)\n" +
+    "elapsed=int((time.monotonic()-started)*1000)\n" +
+    "s.close()\n" +
+    "print(elapsed)\n";
+  let pa = List[string]();
+  push(ref pa, "python3");
+  push(ref pa, "-c");
+  push(ref pa, py);
+  push(ref pa, str(app_port));
+  let pout = "";
+  let perr = "";
+  let pstatus = 0;
+  ts_run_args(pa, ref pout, ref perr, ref pstatus);
+  if pstatus != 0 { fail("slow client was not timed out within 4 s: " + perr); }
+  let timeout_ms = int(text_trim(pout));
+  if timeout_ms < 200 || timeout_ms > 3500 {
+    fail("slow client timeout elapsed " + str(timeout_ms) + "ms outside expected range");
+  }
+  print("http-hardening: slow client closed after " + str(timeout_ms) + "ms");
+  let health_code = http_get_code(base + "/health/live");
+  if health_code != "200" { fail("server unhealthy after timeout (" + health_code + ")"); }
+  print("http-hardening: login and authenticated streamed export");
+  let jar = work + "/jar.txt";
+  let login_html = work + "/login.html";
+  let la = List[string]();
+  push(ref la, "curl");
+  push(ref la, "-s");
+  push(ref la, "--max-time");
+  push(ref la, "10");
+  push(ref la, "-c");
+  push(ref la, jar);
+  push(ref la, "-o");
+  push(ref la, login_html);
+  push(ref la, base + "/login");
+  let lo = "";
+  let le = "";
+  let lst = 0;
+  ts_run_args(la, ref lo, ref le, ref lst);
+  if lst != 0 { fail("GET /login failed"); }
+  let csrf = extract_single_quoted(ts_read_or(login_html, ""), "name=csrf value='");
+  if len(csrf) == 0 { fail("login page has no CSRF token"); }
+  let pla = List[string]();
+  push(ref pla, "curl");
+  push(ref pla, "-s");
+  push(ref pla, "--max-time");
+  push(ref pla, "10");
+  push(ref pla, "-b");
+  push(ref pla, jar);
+  push(ref pla, "-c");
+  push(ref pla, jar);
+  push(ref pla, "-o");
+  push(ref pla, "/dev/null");
+  push(ref pla, "-w");
+  push(ref pla, "%{http_code}");
+  push(ref pla, "-X");
+  push(ref pla, "POST");
+  push(ref pla, "-H");
+  push(ref pla, "Content-Type: application/x-www-form-urlencoded");
+  push(ref pla, "--data-urlencode");
+  push(ref pla, "csrf=" + csrf);
+  push(ref pla, "--data-urlencode");
+  push(ref pla, "email=admin@example.test");
+  push(ref pla, "--data-urlencode");
+  push(ref pla, "password=" + password);
+  push(ref pla, base + "/login");
+  let login_code = curl_code_args(pla);
+  if login_code != "303" { fail("login returned " + login_code); }
+  let export_headers = work + "/export.headers";
+  let export_csv = work + "/export.csv";
+  let exa = List[string]();
+  push(ref exa, "curl");
+  push(ref exa, "-s");
+  push(ref exa, "--max-time");
+  push(ref exa, "20");
+  push(ref exa, "-b");
+  push(ref exa, jar);
+  push(ref exa, "-D");
+  push(ref exa, export_headers);
+  push(ref exa, "-o");
+  push(ref exa, export_csv);
+  push(ref exa, "-w");
+  push(ref exa, "%{http_code}");
+  push(ref exa, base + "/demandas/export");
+  let stream_code = curl_code_args(exa);
+  if stream_code != "200" { fail("export returned " + stream_code); }
+  let headers = lower_ascii(ts_read_or(export_headers, ""));
+  if !text_contains(headers, "transfer-encoding: chunked") {
+    fail("export response is not chunked");
+  }
+  if text_contains(headers, "content-length:") {
+    fail("chunked export unexpectedly sent Content-Length");
+  }
+  let csv_text = ts_read_or(export_csv, "");
+  let export_bytes = len(csv_text);
+  if export_bytes <= 1048576 {
+    fail("streamed export is not larger than 1 MiB (" + str(export_bytes) + " bytes)");
+  }
+  let export_lines = count_newlines(csv_text);
+  if export_lines < 301 {
+    fail("streamed export row count too small (" + str(export_lines) + " lines)");
+  }
+  if first_line(csv_text) != "id,title,description" {
+    fail("streamed export header mismatch");
+  }
+  let live_after = http_get_code(base + "/health/live");
+  if live_after != "200" { fail("server unhealthy after streaming"); }
+  print("http-hardening: streamed export bytes=" + str(export_bytes) +
+    " lines=" + str(export_lines) + " chunked=yes");
+  let record = "http-hardening " + ts_now_iso() + "\n" +
+    "limit_invalid=rejected\n" +
+    "oversized_header_code=" + header_code + "\n" +
+    "oversized_body_code=" + body_code + "\n" +
+    "request_timeout_ms=600 elapsed_ms=" + str(timeout_ms) + "\n" +
+    "stream_status=200 transfer_encoding=chunked content_length=absent\n" +
+    "stream_bytes=" + str(export_bytes) + " stream_lines=" + str(export_lines) + "\n" +
+    "live_after=200\n";
+  write_file(result_file, record);
+  print(text_trim(record));
+  cleanup();
+  print("http-hardening: ok (recorded in " + result_file + ")");
+}

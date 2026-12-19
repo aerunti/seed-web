@@ -1,0 +1,338 @@
+#!/usr/bin/env seed
+// Backup/restore drill for SeedWeb databases (replaces tools/db-backup-drill.sd).
+// Usage: db-backup-drill [postgres|mysql|sqlite|all]
+
+import "std.os";
+import "support/test_support.sd";
+
+let G_WORK = "";
+let G_PG = "seedweb-backup-pg";
+let G_MY = "seedweb-backup-mysql";
+let G_PG_IMAGE = "docker.io/library/postgres:16-alpine";
+let G_MY_IMAGE = "docker.io/library/mysql:8.0";
+
+fn cleanup() {
+  if len(G_PG) > 0 { ts_podman_rm(G_PG); }
+  if len(G_MY) > 0 { ts_podman_rm(G_MY); }
+  if len(G_WORK) > 0 {
+    let ignored = ts_rm_rf(G_WORK);
+    G_WORK = "";
+  }
+}
+
+fn fail(msg: string) {
+  print("backup-drill: FAIL - " + msg);
+  cleanup();
+  exit(1);
+}
+
+fn port_free(port: int) {
+  if ts_port_in_use(port) {
+    fail("loopback port " + str(port) + " is in use; stop the owning service first");
+  }
+}
+
+fn capture_trim(args: List[string]) -> string {
+  let out = "";
+  let err = "";
+  let status = 0;
+  ts_run_args(args, ref out, ref err, ref status);
+  if status != 0 { fail("command failed (" + str(status) + "): " + out + err); }
+  return text_trim(out);
+}
+
+fn run_ok(args: List[string], label: string) {
+  let out = "";
+  let err = "";
+  let status = 0;
+  ts_run_args(args, ref out, ref err, ref status);
+  if status != 0 { fail(label + " failed (" + str(status) + "): " + out + err); }
+}
+
+fn wait_mysql() {
+  let i = 0;
+  while i < 120 {
+    let a = List[string]();
+    push(ref a, "podman");
+    push(ref a, "exec");
+    push(ref a, G_MY);
+    push(ref a, "mysqladmin");
+    push(ref a, "ping");
+    push(ref a, "-h127.0.0.1");
+    push(ref a, "-useed");
+    push(ref a, "-pseed");
+    if ts_run_status(a) == 0 { return; }
+    sleep_ms(1000);
+    i = i + 1;
+  }
+  fail("MySQL container did not become ready");
+}
+
+fn drill_postgres() {
+  if len(proc_which("podman")) == 0 { fail("podman not on PATH"); }
+  port_free(5432);
+  let start_err = "";
+  if !ts_podman_start_pg(G_PG, G_PG_IMAGE, 5432, ref start_err) { fail(start_err); }
+  if !ts_wait_pg(G_PG, "seed", "seed", 90) {
+    fail("PostgreSQL container did not become ready");
+  }
+  let a = List[string]();
+  push(ref a, "podman");
+  push(ref a, "exec");
+  push(ref a, G_PG);
+  push(ref a, "psql");
+  push(ref a, "-U");
+  push(ref a, "seed");
+  push(ref a, "-d");
+  push(ref a, "seed");
+  push(ref a, "-q");
+  push(ref a, "-c");
+  push(ref a, "create table backup_check (id int primary key, note text)");
+  push(ref a, "-c");
+  push(ref a, "insert into backup_check values (1,'one'),(2,'two'),(3,'three')");
+  run_ok(a, "PostgreSQL fixture create");
+  a = List[string]();
+  push(ref a, "podman");
+  push(ref a, "exec");
+  push(ref a, G_PG);
+  push(ref a, "pg_dump");
+  push(ref a, "-U");
+  push(ref a, "seed");
+  push(ref a, "-d");
+  push(ref a, "seed");
+  push(ref a, "-Fc");
+  push(ref a, "-f");
+  push(ref a, "/tmp/seed.dump");
+  run_ok(a, "pg_dump");
+  a = List[string]();
+  push(ref a, "podman");
+  push(ref a, "exec");
+  push(ref a, G_PG);
+  push(ref a, "psql");
+  push(ref a, "-U");
+  push(ref a, "seed");
+  push(ref a, "-d");
+  push(ref a, "postgres");
+  push(ref a, "-q");
+  push(ref a, "-c");
+  push(ref a, "create database seed_recovery");
+  run_ok(a, "create recovery database");
+  a = List[string]();
+  push(ref a, "podman");
+  push(ref a, "exec");
+  push(ref a, G_PG);
+  push(ref a, "pg_restore");
+  push(ref a, "-U");
+  push(ref a, "seed");
+  push(ref a, "-d");
+  push(ref a, "seed_recovery");
+  push(ref a, "--no-owner");
+  push(ref a, "/tmp/seed.dump");
+  run_ok(a, "pg_restore");
+  let q = List[string]();
+  push(ref q, "podman");
+  push(ref q, "exec");
+  push(ref q, G_PG);
+  push(ref q, "psql");
+  push(ref q, "-U");
+  push(ref q, "seed");
+  push(ref q, "-d");
+  push(ref q, "seed_recovery");
+  push(ref q, "-tAc");
+  push(ref q, "select count(*) from backup_check");
+  let count = capture_trim(q);
+  if count != "3" { fail("PostgreSQL restore lost rows (count=" + count + ")"); }
+  let cq = List[string]();
+  push(ref cq, "podman");
+  push(ref cq, "exec");
+  push(ref cq, G_PG);
+  push(ref cq, "psql");
+  push(ref cq, "-U");
+  push(ref cq, "seed");
+  push(ref cq, "-d");
+  push(ref cq, "seed_recovery");
+  push(ref cq, "-tAc");
+  push(ref cq, "select string_agg(id || note, ',' order by id) from backup_check");
+  let content = capture_trim(cq);
+  if content != "1one,2two,3three" {
+    fail("PostgreSQL restore content mismatch (" + content + ")");
+  }
+  let tq = List[string]();
+  push(ref tq, "podman");
+  push(ref tq, "exec");
+  push(ref tq, G_PG);
+  push(ref tq, "psql");
+  push(ref tq, "-U");
+  push(ref tq, "seed");
+  push(ref tq, "-d");
+  push(ref tq, "seed_recovery");
+  push(ref tq, "-q");
+  push(ref tq, "-c");
+  push(ref tq, "delete from backup_check where id = 2");
+  run_ok(tq, "tamper recovery database");
+  q = List[string]();
+  push(ref q, "podman");
+  push(ref q, "exec");
+  push(ref q, G_PG);
+  push(ref q, "psql");
+  push(ref q, "-U");
+  push(ref q, "seed");
+  push(ref q, "-d");
+  push(ref q, "seed_recovery");
+  push(ref q, "-tAc");
+  push(ref q, "select count(*) from backup_check");
+  count = capture_trim(q);
+  if count == "3" { fail("tampered restore still reports 3 rows"); }
+  print("backup-drill: postgres ok (dump/restore verified, tamper detected)");
+}
+
+fn drill_mysql() {
+  if len(proc_which("podman")) == 0 { fail("podman not on PATH"); }
+  port_free(3306);
+  ts_podman_rm(G_MY);
+  let a = List[string]();
+  push(ref a, "podman");
+  push(ref a, "run");
+  push(ref a, "-d");
+  push(ref a, "--name");
+  push(ref a, G_MY);
+  push(ref a, "-e");
+  push(ref a, "MYSQL_ROOT_PASSWORD=rootseed");
+  push(ref a, "-e");
+  push(ref a, "MYSQL_DATABASE=seed");
+  push(ref a, "-e");
+  push(ref a, "MYSQL_USER=seed");
+  push(ref a, "-e");
+  push(ref a, "MYSQL_PASSWORD=seed");
+  push(ref a, "-p");
+  push(ref a, "127.0.0.1:3306:3306");
+  push(ref a, G_MY_IMAGE);
+  run_ok(a, "MySQL container start");
+  wait_mysql();
+  a = List[string]();
+  push(ref a, "podman");
+  push(ref a, "exec");
+  push(ref a, G_MY);
+  push(ref a, "mysql");
+  push(ref a, "-useed");
+  push(ref a, "-pseed");
+  push(ref a, "seed");
+  push(ref a, "-e");
+  push(ref a, "create table backup_check (id int primary key, note varchar(16)); insert into backup_check values (1,'one'),(2,'two'),(3,'three');");
+  run_ok(a, "MySQL fixture create");
+  a = List[string]();
+  push(ref a, "podman");
+  push(ref a, "exec");
+  push(ref a, G_MY);
+  push(ref a, "sh");
+  push(ref a, "-c");
+  push(ref a, "mysqldump -useed -pseed seed backup_check > /tmp/seed.dump");
+  run_ok(a, "mysqldump");
+  a = List[string]();
+  push(ref a, "podman");
+  push(ref a, "exec");
+  push(ref a, G_MY);
+  push(ref a, "sh");
+  push(ref a, "-c");
+  push(ref a, "mysql -uroot -prootseed -e \"create database seed_recovery; grant all on seed_recovery.* to 'seed'@'%'\"");
+  run_ok(a, "MySQL recovery database create");
+  a = List[string]();
+  push(ref a, "podman");
+  push(ref a, "exec");
+  push(ref a, G_MY);
+  push(ref a, "sh");
+  push(ref a, "-c");
+  push(ref a, "mysql -useed -pseed seed_recovery < /tmp/seed.dump");
+  run_ok(a, "MySQL restore");
+  let q = List[string]();
+  push(ref q, "podman");
+  push(ref q, "exec");
+  push(ref q, G_MY);
+  push(ref q, "sh");
+  push(ref q, "-c");
+  push(ref q, "mysql -useed -pseed -N -e \"select count(*) from seed_recovery.backup_check\"");
+  let count = capture_trim(q);
+  if count != "3" { fail("MySQL restore lost rows (count=" + count + ")"); }
+  let cq = List[string]();
+  push(ref cq, "podman");
+  push(ref cq, "exec");
+  push(ref cq, G_MY);
+  push(ref cq, "sh");
+  push(ref cq, "-c");
+  push(ref cq, "mysql -useed -pseed -N -e \"select group_concat(concat(id,note) order by id) from seed_recovery.backup_check\"");
+  let content = capture_trim(cq);
+  if content != "1one,2two,3three" {
+    fail("MySQL restore content mismatch (" + content + ")");
+  }
+  print("backup-drill: mysql ok (dump/restore verified)");
+}
+
+fn drill_sqlite() {
+  if len(proc_which("sqlite3")) == 0 { fail("sqlite3 CLI not on PATH"); }
+  let db = G_WORK + "/app.db";
+  let backup = G_WORK + "/app-backup.db";
+  let a = List[string]();
+  push(ref a, "sqlite3");
+  push(ref a, db);
+  push(ref a, "create table backup_check (id integer primary key, note text); insert into backup_check values (1,'one'),(2,'two'),(3,'three');");
+  run_ok(a, "sqlite fixture create");
+  a = List[string]();
+  push(ref a, "sqlite3");
+  push(ref a, db);
+  push(ref a, ".backup '" + backup + "'");
+  run_ok(a, "sqlite online backup");
+  let q = List[string]();
+  push(ref q, "sqlite3");
+  push(ref q, backup);
+  push(ref q, "select count(*) from backup_check");
+  let count = capture_trim(q);
+  if count != "3" { fail("SQLite backup lost rows (count=" + count + ")"); }
+  let cq = List[string]();
+  push(ref cq, "sqlite3");
+  push(ref cq, backup);
+  push(ref cq, "select group_concat(id || note, ',') from (select id, note from backup_check order by id)");
+  let content = capture_trim(cq);
+  if content != "1one,2two,3three" {
+    fail("SQLite backup content mismatch (" + content + ")");
+  }
+  let tq = List[string]();
+  push(ref tq, "sqlite3");
+  push(ref tq, backup);
+  push(ref tq, "delete from backup_check where id = 2");
+  run_ok(tq, "sqlite tamper backup");
+  q = List[string]();
+  push(ref q, "sqlite3");
+  push(ref q, backup);
+  push(ref q, "select count(*) from backup_check");
+  count = capture_trim(q);
+  if count == "3" { fail("tampered SQLite backup still reports 3 rows"); }
+  print("backup-drill: sqlite ok (online backup verified, tamper detected)");
+}
+
+fn main() {
+  let arguments = args();
+  let only = "all";
+  if len(arguments) > 0 { only = get(ref arguments, 0); }
+  if only != "postgres" && only != "mysql" && only != "sqlite" && only != "all" {
+    print("db-backup-drill: usage: [postgres|mysql|sqlite|all]");
+    exit(2);
+  }
+  let pg_image = env("SEEDWEB_TEST_PG_IMAGE");
+  if len(pg_image) > 0 { G_PG_IMAGE = pg_image; }
+  let my_image = env("SEEDWEB_TEST_MYSQL_IMAGE");
+  if len(my_image) > 0 { G_MY_IMAGE = my_image; }
+  match fs_temp_dir("seedweb-backup-") {
+    Result.Ok(path) => { G_WORK = ts_slash(path); }
+    Result.Err(error) => { fail("cannot create work dir: " + error); }
+  }
+  if only == "postgres" { drill_postgres(); }
+  else if only == "mysql" { drill_mysql(); }
+  else if only == "sqlite" { drill_sqlite(); }
+  else {
+    drill_sqlite();
+    drill_postgres();
+    drill_mysql();
+  }
+  print("backup-drill: ok (" + only + ")");
+  cleanup();
+}

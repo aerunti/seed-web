@@ -7,24 +7,24 @@ This guide describes a deployment shape for the generated authenticated starter.
 Build on a compatible Linux x86-64 environment with the Seed toolchain and required native libraries. In the generated project:
 
 ```sh
-tools/build.sh
+tools/build.sd
 ```
 
-Review and archive the source revision, `seed.lock`, `VENDORED`, and resulting binary together. Keep application configuration and credentials outside the release tree. `tools/auth-server.sh` reads `config/identity.env`; point that path to a root-managed file, for example with a symlink to `/etc/seedweb/identity.env`. Store the PostgreSQL password in the service account's `.pgpass` (mode `0600`), not in the environment file. Keep OIDC client secrets in a separately protected configuration file and set `OIDC_CONFIG_FILE` to its absolute path.
+Review and archive the source revision, `seed.lock`, `VENDORED`, and resulting binary together. Keep application configuration and credentials outside the release tree. `tools/auth-server.sd` reads `config/identity.env`; point that path to a root-managed file, for example with a symlink to `/etc/seedweb/identity.env`. Store the PostgreSQL password in the service account's `.pgpass` (mode `0600`), not in the environment file. Keep OIDC client secrets in a separately protected configuration file and set `OIDC_CONFIG_FILE` to its absolute path.
 
 ## Link an OIDC identity to a local account
 
 The generated starter requires an operator-created mapping before OIDC sign-in.
-Build the tools with `tools/build.sh`, provision the target local account with
-`tools/auth-bootstrap.sh`, then link the exact identity key from the configured
+Build the tools with `tools/build.sd`, provision the target local account with
+`tools/auth-bootstrap.sd`, then link the exact identity key from the configured
 authority:
 
 ```sh
 # Entra with identity_mode=tenant_object:
-tools/auth-link-identity.sh admin@example.test tenant_object "$ENTRA_TENANT_ID" "$ENTRA_OBJECT_ID"
+tools/auth-link-identity.sd admin@example.test tenant_object "$ENTRA_TENANT_ID" "$ENTRA_OBJECT_ID"
 
 # Generic OIDC with identity_mode=issuer_subject:
-tools/auth-link-identity.sh admin@example.test issuer_subject "$OIDC_ISSUER" "$OIDC_SUBJECT"
+tools/auth-link-identity.sd admin@example.test issuer_subject "$OIDC_ISSUER" "$OIDC_SUBJECT"
 ```
 
 The command selects an existing active local account by email as an explicit
@@ -35,7 +35,7 @@ comes from `identity.env` and the service account's `.pgpass`. Run the command
 under an authorized deployment operator account; it writes an external identity
 mapping and returns no password or token material.
 
-Set `COOKIE_SECURE=true` when users access the site through HTTPS. Keep the application listener on loopback. Configure `TRUSTED_PROXIES` in `config/identity.env` as a comma-separated list of explicit canonical IPv4/IPv6 direct proxy peers (up to 8); setting both `TRUSTED_PROXIES` and the legacy single-peer `TRUSTED_PROXY_IPV4` is refused, while empty `TRUSTED_PROXIES` falls back to `TRUSTED_PROXY_IPV4`. The app trusts forwarding headers only from a listed direct peer, parses `X-Forwarded-For` as canonical IPv4/IPv6 hops, and strips listed trusted hops right-to-left to the first client address (single-hop entries are the client). Edge proxies should overwrite untrusted client-supplied forwarding headers; internal proxies in an explicitly configured chain append the edge hop (see `tools/proxy-suite.sh` for the tested edge->inner nginx chain). The application's direct listener defaults to IPv4 loopback; set `HTTP_LISTEN_IPV6=true` in `config/identity.env` to bind only the IPv6 loopback listener on `::1`, or `HTTP_LISTEN_IPV6=dual` to bind both `127.0.0.1` and `::1` in one process (the generated wrapper passes it to the auth server).
+Set `COOKIE_SECURE=true` when users access the site through HTTPS. Keep the application listener on loopback. Configure `TRUSTED_PROXIES` in `config/identity.env` as a comma-separated list of explicit canonical IPv4/IPv6 direct proxy peers (up to 8); setting both `TRUSTED_PROXIES` and the legacy single-peer `TRUSTED_PROXY_IPV4` is refused, while empty `TRUSTED_PROXIES` falls back to `TRUSTED_PROXY_IPV4`. The app trusts forwarding headers only from a listed direct peer, parses `X-Forwarded-For` as canonical IPv4/IPv6 hops, and strips listed trusted hops right-to-left to the first client address (single-hop entries are the client). Edge proxies should overwrite untrusted client-supplied forwarding headers; internal proxies in an explicitly configured chain append the edge hop (see `tools/proxy-suite.sd` for the tested edge->inner nginx chain). The application's direct listener defaults to IPv4 loopback; set `HTTP_LISTEN_IPV6=true` in `config/identity.env` to bind only the IPv6 loopback listener on `::1`, or `HTTP_LISTEN_IPV6=dual` to bind both `127.0.0.1` and `::1` in one process (the generated wrapper passes it to the auth server).
 
 ## Service account and systemd example
 
@@ -54,7 +54,7 @@ Group=seedweb
 WorkingDirectory=/opt/seedweb/current
 Environment=HOME=/var/lib/seedweb
 Environment=PGPASSFILE=/var/lib/seedweb/.pgpass
-ExecStart=/opt/seedweb/current/tools/auth-server.sh
+ExecStart=/opt/seedweb/current/tools/auth-server.sd
 Restart=on-failure
 RestartSec=3s
 TimeoutStopSec=45s
@@ -71,13 +71,13 @@ WantedBy=multi-user.target
 
 ## Reverse proxy and health checks
 
-Terminate TLS at a maintained reverse proxy. The planned compatibility matrix covers usher, nginx, Apache httpd, and Caddy with versioned reference configurations and an automated suite (`tools/proxy-suite.sh`; see `SPECS.md` and `ROADMAP.md`). Forward HTTP to `127.0.0.1:8081`, preserve the original host and scheme, and enforce request header/body/time limits that are at least as restrictive as the application configuration. Configure the proxy to supply the `X-Forwarded-For` chain only when the app's direct peer matches `TRUSTED_PROXIES` (or the legacy `TRUSTED_PROXY_IPV4`); otherwise leave both empty. A single edge proxy should overwrite it with one canonical client IPv4/IPv6 value. Do not expose the loopback application port publicly. The neutral `seed-libs/persist` contract is implemented and contract-tested on PostgreSQL, MySQL/MariaDB, and SQLite, but the generated starter's auth/session adapters still require PostgreSQL; see the roadmap.
+Terminate TLS at a maintained reverse proxy. The planned compatibility matrix covers usher, nginx, Apache httpd, and Caddy with versioned reference configurations and an automated suite (`tools/proxy-suite.sd`; see `SPECS.md` and `ROADMAP.md`). Forward HTTP to `127.0.0.1:8081`, preserve the original host and scheme, and enforce request header/body/time limits that are at least as restrictive as the application configuration. Configure the proxy to supply the `X-Forwarded-For` chain only when the app's direct peer matches `TRUSTED_PROXIES` (or the legacy `TRUSTED_PROXY_IPV4`); otherwise leave both empty. A single edge proxy should overwrite it with one canonical client IPv4/IPv6 value. Do not expose the loopback application port publicly. The neutral `seed-libs/persist` contract is implemented and contract-tested on PostgreSQL, MySQL/MariaDB, and SQLite, but the generated starter's auth/session adapters still require PostgreSQL; see the roadmap.
 
 The starter exposes `/health/live` and `/health/ready`. Use liveness to tell whether the process responds and readiness to include its PostgreSQL availability. Check actual status codes and proxy routing after installation. Completion logs are JSON and include request ID, method, registered route key, and status; they omit raw URLs and credentials. Send stdout/stderr to the service manager or a controlled log collector, restrict access, and define retention at the host level.
 
 ## Upgrade and rollback
 
-Build each release in a new versioned directory. Before activating it, take a database backup and preserve the current release and configuration. Review migration changes and release notes. The generated project includes tools/migrate.sh. After taking a backup, run it from the new release directory to apply the registered PostgreSQL migrations before switching the service. The server repeats the same idempotent check at startup. Applied migration SQL is immutable: a changed fingerprint aborts startup, so create a new forward migration instead. Switching the binary back does not reverse a migration. Use backward-compatible expand/contract schema changes until a rollback procedure has been exercised. Then switch the current symlink atomically, restart the service, and verify readiness and the primary login/application flow. If rollback is needed, restore the previous binary and configuration only when compatible with the current schema; otherwise restore the database backup to a separate recovery target and follow an approved recovery plan.
+Build each release in a new versioned directory. Before activating it, take a database backup and preserve the current release and configuration. Review migration changes and release notes. The generated project includes tools/migrate.sd. After taking a backup, run it from the new release directory to apply the registered PostgreSQL migrations before switching the service. The server repeats the same idempotent check at startup. Applied migration SQL is immutable: a changed fingerprint aborts startup, so create a new forward migration instead. Switching the binary back does not reverse a migration. Use backward-compatible expand/contract schema changes until a rollback procedure has been exercised. Then switch the current symlink atomically, restart the service, and verify readiness and the primary login/application flow. If rollback is needed, restore the previous binary and configuration only when compatible with the current schema; otherwise restore the database backup to a separate recovery target and follow an approved recovery plan.
 
 ## Backup and restore
 
@@ -94,10 +94,10 @@ For a restore drill, create a separate empty recovery database, set its host, po
 
 ## Automated validation
 
-`tools/deploy-validation.sh` (in the SeedWeb source tree) generates a clean
+`tools/deploy-validation.sd` (in the SeedWeb source tree) generates a clean
 project and exercises the documented deployment path against a disposable
-Podman PostgreSQL container: `tools/build.sh`, `tools/migrate.sh`,
-`tools/auth-bootstrap.sh`, `tools/auth-server.sh`, `/health/live`,
+Podman PostgreSQL container: `tools/build.sd`, `tools/migrate.sd`,
+`tools/auth-bootstrap.sd`, `tools/auth-server.sd`, `/health/live`,
 `/health/ready`, `/login`, graceful SIGTERM shutdown, `pg_dump`/`pg_restore`
 into a recovery database, and restarting the generated server against the
 restored database. The latest record is written to

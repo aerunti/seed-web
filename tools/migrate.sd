@@ -1,0 +1,24 @@
+#!/usr/bin/env seed
+// Apply SeedWeb identity/module migrations using config/identity.env.
+import "support/identity_config.sd";
+import "std.os";
+
+fn main() {
+  let root = identity_find_root();
+  if len(root) == 0 { die("migrate: seed.toml not found"); }
+  let cfg = ic_default();
+  let err = "";
+  if !identity_load_config(root + "/config/identity.env", ref cfg, ref err) {
+    die(err);
+  }
+  let bin = root + "/build/@PROJECT_NAME@";
+  if stat(bin) != 0 {
+    die("migrate: build/@PROJECT_NAME@ missing; run tools/build.sd");
+  }
+  let _cd = chdir(root);
+  let cmd = List[string]();
+  push(ref cmd, bin); push(ref cmd, "migrate");
+  push(ref cmd, identity_pg_conninfo(cfg));
+  let rc = process_run(cmd);
+  if rc != 0 { die("migrate: failed with status " + str(rc)); }
+}

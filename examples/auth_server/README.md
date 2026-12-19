@@ -109,6 +109,6 @@ account recovery, or production process supervision.
 
 ## Database migrations
 
-The generated project provides tools/migrate.sh for an explicit, idempotent migration run before starting a release or upgrading. The helper reads PG_CONNINFO from config/identity.env and uses the service account's .pgpass; it accepts no database password argument. Take a backup and review the migration changes first.
+The generated project provides tools/migrate.sd for an explicit, idempotent migration run before starting a release or upgrading. The helper reads PG_CONNINFO from config/identity.env and uses the service account's .pgpass; it accepts no database password argument. Take a backup and review the migration changes first.
 
 Applied migration SQL is immutable: the runner stores a SHA-256 fingerprint and refuses changed source under an existing version. Add a new forward migration for schema changes. The server repeats the migration check at startup.

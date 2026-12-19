@@ -43,6 +43,8 @@ pub fn db_new_handle() -> DbHandle {
 
 /// Returns a placeholder socket for SQLite callers, which ignore it.
 pub fn db_dummy_socket() -> file {
+  // Windows has no /dev/null; NUL is the null device for the CRT open.
+  if env("OS") == "Windows_NT" { return open("NUL", "r"); }
   return open("/dev/null", "r");
 }
 
