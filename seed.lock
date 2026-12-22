@@ -10,8 +10,8 @@
     },
     "bignum": {
       "files": {
-        "src/bignum.sd": "443155fd2f5c1c5d5f5d9cb4cf05a97120fafaca01d8f73c10aa095234874a99",
-        "tests/bench.sd": "c0baffdec0317bf36c770e0d69c5e6b3b17756f89c4d41737c2bc6bb568a2d67",
+        "src/bignum.sd": "41855784bf7b79b04f530414fafcac8fc4bed49526db88c14601e5c161763ba0",
+        "tests/bench.sd": "a7d90c4b3f142c2f104dc9165ab897865648196a43b162e4961cbd2042362e1f",
         "tests/bignum_test.sd": "e3a3f10c3fb999f633728dc3ee7b0de1f6b90778285bec1b0d03060b625d60c6"
       },
       "path": "src/bignum",
@@ -19,67 +19,96 @@
     },
     "crypto": {
       "files": {
-        "src/crypto.sd": "bc166dfd23ebca7a67b6fde78f0bd9df190b7aea6cb740a80b2040ab8033b379",
-        "tests/crypto_test.sd": "64bc9ff83d0c23e939f9332877a1fdad14a0d545248292a794ebcaed340743b4",
-        "tests/differential.sd": "f304a23132a097bc4bfb01e27010e86c864a3c865a925f0ded55c6f47aa7dfca",
-        "tests/gcm_probe.sd": "b83e9c9233fd894df87a20b747bb020d28e33bddb6530509c42280db3b4394d7",
-        "tests/ghash_clmul.sd": "313e963ae74a285e3971b10f416d5b4307ee9abc966e3848a88ce254a041b7cc"
+        "src/argon2.sd": "7bd92ece8a7117e4e988c41c81b0e924bb6eea176fa6b861245e65387b9fd546",
+        "src/crypto.sd": "aad99743f8af78d5f73948062c80e81ea52a5d575e94003ea286d5658d0eedb2",
+        "tests/crypto_test.sd": "cb7659056885720db0ca7bc7d0c2885138223d34ceced4bf57a2a32254c4f1d4",
+        "tests/differential.sd": "6949a65deff2cc236c4d598880ce88e213f7c9371af8e07631cb7fe8d8c9f193",
+        "tests/gcm_probe.sd": "26964d254a70ed8e85eb1c7d6484e1709b84bee5defa3d36960651548740d036",
+        "tests/ghash_clmul.sd": "1c1c4d57a1d9ae4a9e48ec9b519747f637973a60772d491e20b2415b9db9024d",
+        "tests/ghash_clmul_model.sd": "bde40df88d8475c915ec50493a72c8c23d63014bf98c81ce0e6ef334adb6f327",
+        "tests/run_differential.sd": "e7522c648c9f8e1e5eaae09e832d1b4f7b996041a2c3e756a94fb7c2f8192f7f",
+        "tests/run_gcm_bench.sd": "3b53510128557607942dc35cdbbb2012ed4557caab229dc73ebfe9a1892f3323"
       },
       "path": "src/crypto",
       "version": "0.1.0"
     },
+    "datetime": {
+      "files": {
+        "src/datetime.sd": "d081cd03b35a8e18df135a673d467a187d6ce70626906fb820e4a37c4ad48d93",
+        "tests/datetime_test.sd": "76fcba5ddac8935e1fc1ed78f94d60bb4f522288cedb55a73558f55cee3ed184"
+      },
+      "path": "src/datetime",
+      "version": "0.1.0"
+    },
     "db": {
       "files": {
-        "src/db.sd": "1c8e6d8eb4c04656adcf29d819ac3fa69de3ea7c5db37a2e4072959f060a717d",
-        "tests/db_test.sd": "5c63dfcdd642005bb0917c58c0fa82dd2da41e8380e24b7e148c166dcc6d4b08"
+        "src/db.sd": "cad71b4a555428c0f78ab6b2032c3d5e4f7772b154bd731a7a670c8eaf7abdcd",
+        "tests/db_test.sd": "e06dbf176ed6138dcbf0f5f2a0fd6c578c4be9f835eed83c7d6ddca0c4a6b43b"
       },
       "path": "src/db",
       "version": "0.1.0"
     },
     "fs": {
       "files": {
-        "src/fs.sd": "adcebbc84fb920e63de4886dde1d90ecbbf6ce7a939869f52d0728e9fd803a2a",
-        "tests/fs_test.sd": "42177a50d9bdc36e900aeab9848a20076c0ae70a7c3d5235c1635632b3aaa580",
-        "tests/macos_arm64_atomic_smoke.sd": "b40ffac7ac988d7d87e5cf9c2d0e5b23817ebb8584bad92189764d40e135b9a2",
-        "tests/macos_arm64_bufmap_drop_smoke.sd": "bf39a8b6b38125bcdd27a6599638c9c20e17bb7d0c238f3030f78f99d10c19bd",
+        "src/fs.sd": "005a01fd878554cc7a964c2c42398d3cbcb4c9168f52cf76b8f3ccebfac46553",
+        "tests/fs_test.sd": "3e7f338a1199c7986003bf56b064baee4e020bb924f5dca6f532e1c00534b51d",
+        "tests/macos_arm64_atomic_smoke.sd": "3c6b11bfda4f82d2568be8504155bf46920ae7b6dc987ab90dcb31d673d9250b",
+        "tests/macos_arm64_bufmap_drop_smoke.sd": "c60fc45771d937a0605c2a3566e59c4ae36384ecb8920e9054862e3686e3b0b7",
         "tests/macos_arm64_enum_drop_smoke.sd": "82b55e61024ca5a5addbc8173071a862bb4c1ae70b8af0b970bc5d219f1fee8c",
-        "tests/macos_arm64_globals_smoke.sd": "eb86e77140d91730409f3b0bad562e9c3ef4c3f4a14b25f2e605938f304cf8f4",
-        "tests/macos_arm64_growth_smoke.sd": "73deaadc9598cc87b9d71c2490c212cd99a35ee115905abad16f68a0f45d38f5",
-        "tests/macos_arm64_list_drop_smoke.sd": "3b7dc18028e8f95fcd106d7e668df179b552c0b121ffcf4662c5631892e4b640",
-        "tests/macos_arm64_ownership_smoke.sd": "2f8dbe55772a980a8f56ab091479189af45cba457f1830c39d37ada1c97097f8",
-        "tests/macos_arm64_smoke.sd": "05985641321615fb695e97e184c6fa08840f93296a30c56f2696002b1f7bd66f",
-        "tests/macos_arm64_string_smoke.sd": "2eb33e3b6af3feef44e8b5ee6d771de1c646f457ceb9f140fc70ef0391cdc23d",
-        "tests/macos_arm64_task_bytes_smoke.sd": "fa8debf9ba399cab9b353f7f858bf47b9ed619d43a0a92d53968aeddc9b2b48d",
-        "tests/macos_arm64_task_smoke.sd": "95dd563187452013452493dcda16a3f5f254820bf814832f6f9c1ff44cdf93a8",
-        "tests/macos_arm64_write_smoke.sd": "8f2dccbd530ad2c1c8f7229298ff3f0b8820caa052dac90a3117758bef978195"
+        "tests/macos_arm64_globals_smoke.sd": "c3622172ca6faf422e27ef366887af3483ab1eea4e6804aa8a2662b92193de16",
+        "tests/macos_arm64_growth_smoke.sd": "9c9ab830e2a320fb5d8974ca89bcca269f8bd44b1e2a447fbf51411214e9685b",
+        "tests/macos_arm64_list_drop_smoke.sd": "0d4bbb1cf7c782cd4545c7f6841482ff4b472aa4bf8df3d274babb182192cb1c",
+        "tests/macos_arm64_ownership_smoke.sd": "b8e06405cf432b6264cdb1b03337f35fb8d78ab7c371945f53bb76e98292e052",
+        "tests/macos_arm64_smoke.sd": "40c9d5a092a6145ba6bf05df0d491090555c7e730284c07bd1f3a677c8c32e84",
+        "tests/macos_arm64_string_smoke.sd": "51132b73f5d0684da8e77985cb471097486a40c27e25fbdb6872cda34ee38849",
+        "tests/macos_arm64_task_bytes_smoke.sd": "f80903a43f4128c1adbe516ab931732e16c1cab3b875a20b99bc3a4b01392e46",
+        "tests/macos_arm64_task_smoke.sd": "69e7cf226281911c55aa56abf3b42082776aafed8f743f8313d166ae1ba3d971",
+        "tests/macos_arm64_write_smoke.sd": "32544a09ff56bcc1823c4401ee1ea84dcca9c293e123a50e85dad50013ad3132"
       },
       "path": "src/fs",
-      "version": "0.1.0"
+      "version": "0.2.0"
     },
     "http": {
       "files": {
         "examples/response_framing.sd": "fbfb11e0f7c1df68573c92555167a53468e30cf17ace380c61222089cea1ea2a",
-        "src/framework.sd": "36865cd06a1145d37e3701209d1934cb052a127e163b0d43e45f2f85ceb74125",
-        "src/http.sd": "d2d100c5873fe149bc4a55fd4dab8ea7135ef63be9a3e9d43a39cc7cf486ba9a",
-        "src/http_tls.sd": "fa39e2b9ac45956b413b7f6b1bf34d2e4ac9035410b5831e0b268f7d61597dc6",
-        "tests/http_accept_failure_test.sd": "eb8a51f7075196ec091417d661ce921a237950740d57efef79a782cf3b0f4c28",
-        "tests/http_dup_failure_test.sd": "059811cd7c69629cf4a0678731af0aa05611dc57e9b416a0a5cc6fd42e9a9f14",
+        "src/framework.sd": "7ff9f5015b10aa5c6b8ab1a15d8ce42236e376b0eddd800f49f83678b894d86b",
+        "src/http.sd": "7769a95d02dd469190e38d5bfe476d26f8e9504f3a133ad0f1361246fde37ecc",
+        "src/http_tls.sd": "141d93d742fff42b668180a29f7cb9776ca56b264655cbe4b23abc031d5dcde8",
+        "tests/http_accept_failure_test.sd": "5270468c69bbbb4b3ea0473d36293f62ff547d415022b8026689821942e940ed",
+        "tests/http_dup_failure_test.sd": "4946db3f39b26959237309501168c10e62cccbc645adce3a86a2f385e281597e",
         "tests/http_ipv6_only_consumer_test.sd": "3a61e852dcba1f5e35d0c19c15587796d8ce29d90052006758007a1dd48215d2",
-        "tests/http_route_server_test.sd": "31a112e1b3b49520253b9b9048799d047b833d52c41691aff6d5ffd7caba5943",
-        "tests/http_shutdown_test.sd": "eae435ced3082677ca6c1fbf89ee54f1ab22d8c66d50550a0a21e70b7317e40b",
-        "tests/http_signal_shutdown_test.sd": "b6321c590cd248605623048544dc420baaf126574e0a9ef1fe0eefa6ed7fdff2",
-        "tests/http_static_server_test.sd": "91c4055f3b25843478d8c293909ef0ff20bbbfb875fa58d4512a08bcbca04b34",
-        "tests/http_stream_test.sd": "d839291a41d3e77e26b2135605f07863604d27ccf0186a7ab99dda7173390a87",
+        "tests/http_route_server_test.sd": "d383a109f3075df9c5533e1db0853b6b1a98c0c02fbc8baed30d8223040776d3",
+        "tests/http_shutdown_test.sd": "d354bbb4f9b0d50c656f08fff44eb5a78a8d40b632b3a5624e7ef60b7908d06c",
+        "tests/http_signal_shutdown_test.sd": "290105f2dc260ee82691607673881ddb261f31458b7d86e7b2a61c2c01ed464e",
+        "tests/http_static_server_test.sd": "634d73bad3d8b506463060de0bd0ee6e86ff5f7f9c4c4a4eeaf51664b2ef6232",
+        "tests/http_static_test.sd": "b33a10e99be178b0e50aa2f2a2a5a0dd82cc3f8382c145a8b047e1ad503522be",
+        "tests/http_stream_test.sd": "c8cd0c00017653162b9344da99079d6372b656ee7f7e47af6b6d1afceadaf97b",
         "tests/http_test.sd": "2c48bfa6d83bffea33f121fa6d6740655c96b2cb45c20d5999ffa0c1bebbf2e3",
-        "tests/http_tls_server_test.sd": "27b6ef3918fdb8a67ee509eaeb2dc4007e4f75d6506ccdb7c2d8b315d2efa3e0",
+        "tests/http_tls_server_test.sd": "f1ab5d581322b912a09d45e3744b4f588a642173fc8aeb84e9103d5affa30da8",
         "tests/http_tls_test.sd": "7fbf97af497d105ae8e5f1cbea2322283925f8441aeb4136585052ee2ff89aa5",
-        "tests/http_write_deadline_test.sd": "989f2e6485481b0e224d1d34063c2093cfefb9d59f42a4836095471fc189edfc",
-        "tests/https_generic_server_test.sd": "5dc8f22e0674a33b0f3686a2e805d393e41b10da8caee86ba55a28701bc7e99d",
-        "tests/https_generic_test.sd": "d19bc83ea93b0acdccc0be8aa109a85fa9db6a736267e9b9827553374fb1e61d",
-        "tests/https_shutdown_test.sd": "dcdec628dde756eda6948d7b7b1d71e816ea17d967e50c960d511a210874e621",
-        "tests/https_signal_shutdown_test.sd": "c5dbf7b3e73aa185ed936eebda763cdf89eaf935f833a3bbc4c7fa495304a3d4",
-        "tests/https_supervisor_failure_test.sd": "6d9190d513cf5d5e71bf2110a6397306e84a3d2fdad9ef34b3b5bbaee9ac353d",
-        "tests/https_write_deadline_test.sd": "d88ad742d99312cb431000ad9ccd239d2da6b9be11d3ad4854cab80047aa76ea"
+        "tests/http_write_deadline_test.sd": "8e84852a99fe288a526d28a3dd9ada7ed665c35c8979fb83699bf473ec46c8fa",
+        "tests/https_generic_server_test.sd": "c6dd3a486c48914b5c6e50c54fbbde5bf69d233a70e84c4f85fc1bbeea21f54b",
+        "tests/https_generic_test.sd": "6ad5fff48bc36b9c91eeb2305531d14a6987c7a81d90c6e41be303e5a957b961",
+        "tests/https_shutdown_test.sd": "f9fed876f5a04b6299cfe0735e44b315ddea08b5128e8f5cb479621e72275c97",
+        "tests/https_signal_shutdown_test.sd": "48d38bce451a97e68aa3f6a4b2675bdc429237b84a91b9a857293384efe7e8f4",
+        "tests/https_supervisor_failure_test.sd": "19aec2c1bf787a837143b8ff5abcc0a77f9d92efec538e8edb46cd0eeb3955e1",
+        "tests/https_write_deadline_test.sd": "9d278c95beb2b00b39c654073c7d4097efe68adbc375c5b37615c32793de7cc4",
+        "tests/ipv6_only_fixture.sd": "382b1820b0bc52a63d8e9528304d685e251b32c47aa7fc312f37e8c4fcc05f98",
+        "tests/run_http_accept_failure.sd": "7c38f15f6032fc04d25ec1cf6405a963a5896201af1467dc23f67a2d1ee13646",
+        "tests/run_http_dup_failure.sd": "815101e9d6147641338d7b8f30f9a54d5170757b188f90b73ab2b8e9fe7ed28b",
+        "tests/run_http_ipv6_only_consumer.sd": "9e0a26170c81d10b830f9b8a3621953581ea99aac05d93accd4ab3227e961ab4",
+        "tests/run_http_route_server.sd": "cf0891da4940bdae6a070070f9210ed9403db0f99d21f3deef9fc2b6fd765223",
+        "tests/run_http_shutdown.sd": "015d6c81ce15459a5964115f29f0925de03bdde71d905c6e730be861ecbd65e4",
+        "tests/run_http_signal_shutdown.sd": "98479a54b33e31602d80a5adb05cc87944e51d9eb0ae17b649059649c891430c",
+        "tests/run_http_static_security.sd": "69f43b94676b1ab5330fc63270d99d61d068130a45ab10528e6064ea5600f0c9",
+        "tests/run_http_stream.sd": "ab0d320656fdfb1d24cc1784c57b1c7283465604157e2e87723f02d2a3e3fcf0",
+        "tests/run_http_tls.sd": "fdce12d8b2fc84231c1228dc326188ac38f13e64a38a7589bad787a404163c38",
+        "tests/run_http_write_deadline.sd": "7737a807a0a0cbdd6c816ab17bb49080147b7995860d57a2e288461a7ed4bc63",
+        "tests/run_https_installed_consumer.sd": "de7554f754c14565291d683d77fe5bc54449fdf929fc6e1f25d1e81f6ab39e39",
+        "tests/run_https_shutdown.sd": "95ffb617b011190a287c8fd00f77a3d8a5efde49d42186e282ac69936db13e83",
+        "tests/run_https_signal_shutdown.sd": "2a5e9f038fd93cd0b32ac33167130e2b4cb22a4b0b445dab574654787b1d7bdd",
+        "tests/run_https_supervisor_failure.sd": "ef574f38643f08ecb4c2c10ca3646d0dafe2f317f3108eb8b971c6f2a9031787",
+        "tests/run_https_write_deadline.sd": "0835c89f2e4855eab99d0ef4042aa471900e64c17ef73fc59a641fe145f89f7a"
       },
       "path": "src/http",
       "version": "0.1.0"
@@ -87,16 +116,25 @@
     "i18n": {
       "files": {
         "examples/user_locale.sd": "9f4ec768390744d24652706b8dc06e0a1afedcf0eb78acf0e0630086948e2360",
-        "src/i18n.sd": "c146095f2ec204326bc53d5b517685dbe735fa3e4354f299560470e8dd53eff9",
+        "src/i18n.sd": "8af126233917a8d4d5079a5954394bdcb82c165f0c500e5534b1b23649201fd2",
         "tests/i18n_test.sd": "e7287283b1f49deca841e1cf9945a96cc92b56e1db842ded610f7b6f2a06cffb"
       },
       "path": "src/i18n",
       "version": "0.1.0"
     },
+    "io": {
+      "files": {
+        "src/io.sd": "46e2fa26937d7f99b8428a46d523d96b72fabd007234c9d12b7747ec4134d24f",
+        "src/io_macos.sd": "6293f4a86b9c6e225f83188fab97a2fb39d24124ecdc7e665e21b15ed6df04f0",
+        "tests/io_test.sd": "39b5ecf2aa38bd791d8c739cd9ea9db2177816704adf5baa7ac385679ac0c5d0"
+      },
+      "path": "src/io",
+      "version": "0.1.0"
+    },
     "json": {
       "files": {
-        "src/json.sd": "287b1ce70b4cb13e97bafc6101be7c88d875001e14d6f1cc895296a414d42c3c",
-        "tests/json_test.sd": "466f1aa03931399214b64b74b69b8d905723052f5842c6bb0225ff6c6cee74eb"
+        "src/json.sd": "06f8798cd833b042fa853cdbd3abb0a2aa9db17236abe286984bfa2e5beceaad",
+        "tests/json_test.sd": "7a308cb6f9f8ea46f9a3187866316d0b7d49c3aedd5e14554d0ee46796cb6f42"
       },
       "path": "src/json",
       "version": "0.1.0"
@@ -109,101 +147,118 @@
       "path": "src/jwt",
       "version": "0.1.0"
     },
+    "mysql": {
+      "files": {
+        "src/mysql.sd": "867cebec3b18813ecdba9b5e7a143c01a8da4444ef23f7652f72060a1e9ec9e3",
+        "tests/mysql_test.sd": "f41f60a12b00ecba6d1629594fabce78713f68a63216f4856073a073bd85771b"
+      },
+      "path": "src/mysql",
+      "version": "0.1.0"
+    },
     "net": {
       "files": {
-        "src/net.sd": "60294d103f08e440826560e9cec50f0f895d8b6d9f59ae8b645cf7d74f74bd26",
-        "tests/macos_arm64_dns_loopback_smoke.sd": "7960d3454c02502de352d27ddaac0740e365d755e6c7ebc75f78ebe1761b3827",
-        "tests/macos_arm64_ipv6_loopback_smoke.sd": "147b1b0186e9127e8ae484429dc974fb0908b6483f7822461c9fb4958c4b3f94",
-        "tests/macos_arm64_loopback_smoke.sd": "378ad80c21951576428e84cf352f579c092f1967d822ebc58165dbfcaef31f23",
+        "src/net.sd": "e9b3f8a5ee6207ae32b37544f4f41ab72a2df25757e3811a77ed481fff1c229f",
+        "tests/dns_wire_fixture.sd": "b5c61a815f79410728d1db62a46ca0779c3171c9c5d825f96359b8b5c9164260",
+        "tests/macos_arm64_dns_loopback_smoke.sd": "dd83d8bde6679f89e2123228dd0ad3c3841ebf9e7f629afb807ed738b52b0d2f",
+        "tests/macos_arm64_ipv6_loopback_smoke.sd": "b59a4e16388e932b07718dce9cfbb11e3375c552ed55c9fcc1d202eacac7e3c3",
+        "tests/macos_arm64_loopback_smoke.sd": "31002d1cbb17478f47a10e33e02f291acb2a28e251bcc151d4ea4398542f7e39",
         "tests/net_dns_wire_test.sd": "4d96cc1373cc5d93cb80ad592ec612dd07e910236d2c82d288d07019b43e5374",
-        "tests/net_hostname_test.sd": "afe7073544cca8e5612811f27ad34333c9499128a1200bc532e3b8725c87896a",
-        "tests/net_test.sd": "c9a57e972b9d4cb8527e87d5cf292af3af8e3859c66cd87a6cbbbabcbb1380cf"
+        "tests/net_hostname_test.sd": "067c490521b99aa8c6abe7992ebacafafed89fa5c99781b77779647da353ca90",
+        "tests/net_linux_test.sd": "41c333bca3b868c03f65f8589bc506e0344c1f243c8826a20ca8e8f905a7a70c",
+        "tests/net_test.sd": "c9a57e972b9d4cb8527e87d5cf292af3af8e3859c66cd87a6cbbbabcbb1380cf",
+        "tests/run_net_dns_wire.sd": "a2a067d09810628a85b7217ef5829c602de5b9b63bd2adb57bc0a35cc4c98bef",
+        "tests/run_net_hostname.sd": "51fd6b186ec3a1ceb0541278cd8209273b007c5901fcbc99abd6cec4661c1fee"
       },
       "path": "src/net",
       "version": "0.1.0"
     },
-    "net_linux": {
-      "files": {
-        "src/net_linux.sd": "11cf9760095468d1e9e10d7b78e1397c071e3133e825fd6af03abb6ad3580e4d"
-      },
-      "path": "src/net_linux",
-      "version": "0.1.0"
-    },
     "password": {
       "files": {
-        "src/password.sd": "40e46060734f5f685a8938c54d277ec1eef99a839ac3cf9bbb691f840dcaa148",
-        "tests/password_test.sd": "8fc5f9dc6b2371fab7f69d1eada56331b34d68d45afcb0483de8676fdb1a2a0e"
+        "src/password.sd": "786019374483c468a8a6d6e5bd0233e5396658343beaa92ad18d82b353e70e79",
+        "tests/password_test.sd": "1350bcceb7c4fb45d448f72a196d3a8c3dd2b7549bb9e676720c90e27b85c0b4",
+        "tests/secure_random_test.sd": "82f6b994a645f084ca5b316f875c72d3c73ff15a82d731ee9ed1c24870774d90"
       },
       "path": "src/password",
       "version": "0.1.0"
     },
-    "pg_migrations": {
+    "persist": {
       "files": {
-        "src/pg_migrations.sd": "28c4826a3ede119f59f33902e7767d555e414c2bcc609bfa7b93d67262abf949"
+        "src/persist.sd": "4a5909223facffa126302a34881508972fb5370075faa5402724a37252112ca2",
+        "tests/persist_test.sd": "34a458c150848d537d8a7ef798ba9c35b4e691050ae409206f90f0e692fdcdf2"
       },
-      "path": "src/pg_migrations",
-      "version": "0.1.0"
-    },
-    "pg_migrations_libpq": {
-      "files": {
-        "src/pg_migrations_libpq.sd": "7dc1bef3f1469a545220fd5e1dc3236744e8d4e37abfa151d97a076215f463f0"
-      },
-      "path": "src/pg_migrations_libpq",
+      "path": "src/persist",
       "version": "0.1.0"
     },
     "postgres": {
       "files": {
-        "src/postgres.sd": "d0f19a769233be6e48ebc3dcce98c6a0e19fe91cb2ffac77dd83b761462a63be",
-        "tests/postgres_bench.sd": "deb1702a96d9caddd0c3cd2891b7186e673bf11bf5f23d1122699dc32ced667a",
+        "src/pg_migrations.sd": "423687e34c60f233abd43bcd08fe1db227b67f4bbe35b04dde9dd5020e6bc2e7",
+        "src/pg_migrations_libpq.sd": "aa6fb77deaf746f8fc4fd6a3196598796cccb3fe4388c5dc7023e22fe59565cd",
+        "src/pg_worker.sd": "2b6ebd61d792d4abc8fc86e3bd49df091f18d99e1d2ea56d56f25884c9526998",
+        "src/postgres.sd": "9f209e70c0290b166694c7c09862f3fae50c41a3bfcd9f7c02a232daa04f1237",
+        "src/postgres_ffi.sd": "1a8fef273e2451da47e8e8d7f79dc2894655037ac08cd265a54bfee6eac32f6a",
+        "tests/migrations_live_test.sd": "e0c1c5d2308c5a9c56c83180bb95d0a8f44c9bf30ef2d40f0f51af51240c52db",
+        "tests/pg_worker_test.sd": "0cf56cc96e3137e9c008914a5886cd1023846375c64796523f596ace2bee8c21",
+        "tests/postgres_bench.sd": "8a0cae7edf8ab2832dc9e9e62c6c6b80d08e565f0b59717713c0dd552766420f",
+        "tests/postgres_ffi_test.sd": "9895b5bf431f48b893eedac10a80e7726d66150228fe9177ed3938ac2eaafc00",
         "tests/postgres_test.sd": "31f1a0e50b241355e2ac14d0247751d5b0c994a9e4f13b56f3fe6fa63954503d"
       },
       "path": "src/postgres",
       "version": "0.1.0"
     },
-    "postgres_ffi": {
+    "process": {
       "files": {
-        "src/postgres_ffi.sd": "331079a4ddc04245a5358ed9ec2d967c42490f59d3b907046f000ae8aa78a8cb",
-        "tests/postgres_ffi_test.sd": "9895b5bf431f48b893eedac10a80e7726d66150228fe9177ed3938ac2eaafc00"
+        "src/process.sd": "53b64a6a719a1c7c82c1ee96b15c8e4afe1e1b9bef3168c3e9ec8c9fa8cb3679",
+        "src/process_spawn.sd": "8c371938ab4391589d6c06c10910633ba5338a2d8fe9a7fa26ebc438b57383b9",
+        "src/process_spawn/linux.sd": "714ddfd47e749b548fe99f9414bd18e0bf540519ebf4473a5181753cbb87f6a2",
+        "src/process_spawn/macos.sd": "5312ed36928029ca57b03ba5b2007333f2675cc6e0cb5054e15045496647bbb1",
+        "src/process_spawn_posix.sd": "8db042f90d1f86233dc4a80c82728c1d68dfbb64cdbd70638334c818d58db8f8",
+        "tests/process_test.sd": "c11e53a409b38a2d01e702e65da093be881005f11547071dea23ade1dae3a355"
       },
-      "path": "src/postgres_ffi",
-      "version": "0.1.0"
+      "path": "src/process",
+      "version": "0.2.0"
     },
     "rsa": {
       "files": {
-        "src/rsa.sd": "2cdc90c3e92c099793185cbd0c7af0c75d9b92d2d0bc07b516bfe3bb33ebeda8",
-        "tests/bench.sd": "06e36cb45d6d29243f6462b6670cb1a1f626bd08903ccb474af7d351b8863fcf",
+        "src/rsa.sd": "ce7227760ed850104c0aff1228978d4a1b9a452a02cbca8e923c7ff50b3bbb44",
+        "tests/bench.sd": "799b3351c726f6bcca853e8aebe00c73ee9ab017a66acf5eb8ed72b8dfb4ae96",
+        "tests/rsa_sign_test.sd": "3d2036a9a59134b91c24dcba5ac83b365f63ff48cba3581208512f7756b9b936",
         "tests/rsa_test.sd": "6e2698c55bc6ae722a569bd487b85d507f84efa97509958116b194f7e0f58532"
       },
       "path": "src/rsa",
       "version": "0.1.0"
     },
-    "secure_random": {
+    "sqlite": {
       "files": {
-        "src/secure_random.sd": "e48f753496c5fa330cb423f222d00808d524dcc1700e870993ca35617e6333be"
+        "src/sqlite.sd": "9c06357501e8d9a19b30b2f72770ea0013c0c5c67e95831365c3b60045c43487",
+        "tests/sqlite_test.sd": "75ce7876c274f38e6d13e5c2b3120e6d1e955c4ae422f27e7c14e5201a61bf3a"
       },
-      "path": "src/secure_random",
+      "path": "src/sqlite",
       "version": "0.1.0"
     },
     "text": {
       "files": {
-        "src/text.sd": "8d504be8fcbef036d916c8107022f14c12df0856506af78f0b3d90439ed95e65",
-        "tests/text_test.sd": "4dcbd9abb0a8c51fe8b9b0f8264027dd887871ccaaec8d3c5dc1fd7156615b8e"
+        "src/text.sd": "b7e2680b44722826b5f7c4267cd934d1d8d3a40e2616d2fda438c2f3a5ab9662",
+        "tests/text_test.sd": "e7b2e1f0080870ab91e4bf28bc4a5ea5f248eec0d6022cbfb03ccc0b139f66d0"
       },
       "path": "src/text",
       "version": "0.1.0"
     },
-    "time": {
-      "files": {
-        "src/time.sd": "05cc14fd5024b34520e3d0100a6d31f9fa3cd6432b323e04183e9d61a4d1c845",
-        "tests/time_test.sd": "e4ddf069382dc21aeaed78ff07305632fa81c27155697c9899906619f505a15b"
-      },
-      "path": "src/time",
-      "version": "0.1.0"
-    },
     "web_auth": {
       "files": {
+        "examples/auth_flow.sd": "f4a84aadc651aefa2dc33a3029931a43d2df197a67090f28fdd171714e64e620",
         "examples/local_auth_tokens.sd": "06117a400253fa24ad94dff94359b754d0dc62ef4820b0ee000866065e856aa6",
-        "src/web_auth.sd": "b01ebbceb09c74474ff1bda2bb3325bc8811bdad2bd2df87d841ec37777bea63",
+        "src/web_auth.sd": "7fc6fcb78d29733c62844bac6af462d5c67a7951cda51156df1ae51de29f247f",
+        "src/web_auth_persist.sd": "844d69a8694eea85fdadcc9e338984a068d844c4f11f47f681a2b9c646df0f1a",
+        "src/web_auth_postgres.sd": "a33ff7ba5a82a2dee9d85da41da9495ab27b48394fd380d776026bc89f734e87",
+        "src/web_auth_postgres_core.sd": "304aa0e0af99893bd2affbd91a3563e40ee9d505659d1dd7afbec039034ec712",
+        "src/web_auth_postgres_libpq.sd": "61488077b43776fcdd97293d7507d35555a2bdb0445ea34cf537e487b1c79d9a",
+        "tests/pg_integration.sd": "fe7f6ec001ff5356527d15a238bcc9ba9eb1ad13bcdb5a64f535941fee481178",
+        "tests/pg_jwks_native_test.sd": "7a806781a730915dd92c2ec2f700a95f70abfa3be694c036a3ffc90360ef6317",
+        "tests/run-postgres-integration.sd": "7972010a1bbc9f1c0eff8a157d60a198bd88ac97f77ad2cd3ae12977f066d613",
+        "tests/web_auth_persist_concurrency_test.sd": "f77b1c576b26d5328927583ce52e3919bc302398ccbd77861903ffab2a5ff07e",
+        "tests/web_auth_persist_test.sd": "54654b8fe3c81a5908683e2a3eda5f55ddb94d0837059ee99b150002877c7820",
+        "tests/web_auth_postgres_libpq_test.sd": "60a85057c9229f93c299c2c572b4c0aaca0129da332608a585a893e34fc8b1de",
+        "tests/web_auth_postgres_test.sd": "ae9f8789ef27761527d2f48ee4da73c03a9c7ec6c7a3f35dfb00ec228d4036eb",
         "tests/web_auth_test.sd": "0831e61ad39c8fc0fc70167b3b8c4e0e3e0114060c04cbe9b8e4971304441b48"
       },
       "path": "src/web_auth",
@@ -211,8 +266,15 @@
     },
     "web_auth_oidc": {
       "files": {
-        "examples/authorization_request.sd": "09d3c96c8c0e60dabe628514981fe2cddeed6d1e40129695d40243051334ff07",
-        "src/web_auth_oidc.sd": "269e7552ab2bdf89cb171a37c74df5133ccaccb5d22d0ba9d2b15966919dc89c"
+        "examples/authorization_request.sd": "865efa4adce682fd49b8d51be34c282f594cb1102a28a96de7ffed176776924f",
+        "examples/jwks_cache.sd": "b2e61f6ba4493b956759f0cd81a6f2e60e38c9998e2de48e15133ec467e2bac2",
+        "src/web_auth_oidc.sd": "be0c837735c14aa284d2c9232f50d34036b30fd742fab4a6d3fc00fb0e703c99",
+        "src/web_auth_oidc_persist.sd": "404d23a698b3dd0d2c30e18d8c5f0840e786469f9e7dbecf8af077ff2799045f",
+        "src/web_auth_oidc_postgres_libpq.sd": "2f9e18ee6a2c5dd7eb23a893e54b14b030afc43043c15aab93f5743838fb6746",
+        "tests/oidc_jwks_claim_worker.sd": "f3e1a2795a276c7c5092820940796190500e2bda5e12fcbe81a0b93a6025420c",
+        "tests/oidc_persist_e2e_test.sd": "aded40df66d20145f64773de517f85a6e47ee69f7666f81cc6fc255ea552667d",
+        "tests/repro_verify_refusal.sd": "b91e54e354f45cb178738722438aa6a1c9e6efd0463d7a25c242f2b6d4dd3d7b",
+        "tests/web_auth_oidc_test.sd": "3475a0ad363e517d0201ef4038a8e9f7dcd1386e384e0b21004e9baba2b68298"
       },
       "path": "src/web_auth_oidc",
       "version": "0.1.0"
@@ -220,66 +282,31 @@
     "web_auth_oidc_config": {
       "files": {
         "examples/load_config.sd": "a824f12e72aeeb95adf916fda3c9ff1a423b25cd93d870e2d73c805497a9871d",
-        "src/web_auth_oidc_config.sd": "577b5c1c5d34645fa37e3f9e8e5f0f12fde60b2c44da36f7acd826921c23f3da"
+        "src/web_auth_oidc_config.sd": "6073d0534551e63250fa0aac11b2953ebad766bc41d9fc4fa45709eb627db687",
+        "tests/web_auth_oidc_config_test.sd": "b626af6d7c4ede7748e1dd20e9cf21526a0663581d57186d30094ba371e943db"
       },
       "path": "src/web_auth_oidc_config",
       "version": "0.1.0"
     },
-    "web_auth_oidc_postgres_libpq": {
-      "files": {
-        "examples/jwks_cache.sd": "54678436d48a931f7ccc5a8e4a875607aeb998193a87c3a1e275c9757f78c124",
-        "src/web_auth_oidc_postgres_libpq.sd": "b65912403c109469327c7fd41d2de2fb01382f5dc6953916af8808e7589c3490"
-      },
-      "path": "src/web_auth_oidc_postgres_libpq",
-      "version": "0.1.0"
-    },
-    "web_auth_postgres": {
-      "files": {
-        "src/web_auth_postgres.sd": "1441102d96b5c1b2ceaee5285bea1397792808907f96307ad9eb8ddf9c91560f",
-        "tests/pg_integration.sd": "1f7f50237176278aa51a8a5ea892feecd1c9e6250a5a96fd1aff13efb716975f",
-        "tests/web_auth_postgres_test.sd": "ae9f8789ef27761527d2f48ee4da73c03a9c7ec6c7a3f35dfb00ec228d4036eb"
-      },
-      "path": "src/web_auth_postgres",
-      "version": "0.1.0"
-    },
-    "web_auth_postgres_libpq": {
-      "files": {
-        "examples/auth_flow.sd": "b1ae293482c1de0ace75b49450280361991c457f9a61ad09416a2085d29d07b8",
-        "src/web_auth_postgres_libpq.sd": "828f390192abbc8c66d4ccf69491f9702a72ac644ea89c8f2559cc54d17c653b",
-        "tests/web_auth_postgres_libpq_test.sd": "60a85057c9229f93c299c2c572b4c0aaca0129da332608a585a893e34fc8b1de"
-      },
-      "path": "src/web_auth_postgres_libpq",
-      "version": "0.1.0"
-    },
     "web_framework": {
       "files": {
+        "examples/migrate_modules.sd": "73cd632a0bd94c0cc8720802bf3cc809348c6522b2f7dd0a88e9f4efe670aadc",
         "examples/route_dispatch.sd": "628d617489c8a6b306ebe868f46dd967a2074c8f655126305f236679930eae74",
-        "src/web_framework.sd": "cda660816241579e0933f0a68f88d7c9c8e5dc3bb698ba8bba056e85e5f636d7",
-        "tests/web_framework_test.sd": "ae598665d6f9e77b8d7cc96f26dfd369ceeeead824a5f681a83973dc93e068a1"
+        "src/web_framework.sd": "6bfb9102c9922aa842185e1e47872ffe3eeaa9fe97ad0f319c868b0e7c4a4340",
+        "src/web_modules_persist.sd": "2228e956b1a8c0790f5fcb30b8886054f670a7d2809ea1bf4a97676eafe44358",
+        "src/web_modules_postgres.sd": "baac37963f6ac9daa7dfc2720ab5474a2d2216098d875e23460559e702414717",
+        "src/web_modules_postgres_libpq.sd": "51283a3386b09cd35f531cf78f3a48497d58b02b314918ce276d341ec7f98bf4",
+        "tests/web_framework_test.sd": "05eed2fc462c22028c6e4c4e18c7716fedb2dd93d11c226cc5e05b98be2aad20",
+        "tests/web_modules_persist_test.sd": "c53bd8526d18c1f4a6613f6b1bab359eddf186852633f67b580d9239b82e404a"
       },
       "path": "src/web_framework",
-      "version": "0.1.0"
-    },
-    "web_modules_postgres": {
-      "files": {
-        "src/web_modules_postgres.sd": "c427d9810f9ad94ec53adfcd23e1f4adce688736b545d5f3d48fe8de5d43a35f"
-      },
-      "path": "src/web_modules_postgres",
-      "version": "0.1.0"
-    },
-    "web_modules_postgres_libpq": {
-      "files": {
-        "examples/migrate_modules.sd": "aee01c15aa5373510db23c8393a37ae075ca598a4006f8a1555e05ced774bab7",
-        "src/web_modules_postgres_libpq.sd": "af3d90394350293d65f8065afd5ba224171e5dc2bcd4dd8f0b9c65fa4162d057"
-      },
-      "path": "src/web_modules_postgres_libpq",
       "version": "0.1.0"
     },
     "web_template": {
       "files": {
         "examples/render_form.sd": "f20e678ff649c59ebc185308c62cc06d0d4b2ea99f592f8f5a45cb47af8669a3",
-        "src/web_template.sd": "4e1cef075cb40fda6c2861ab6de2dfb4e49d78f24b9ef3b80ddb95e0e88bf82f",
-        "tests/web_template_test.sd": "bafa53a04b4d7d9b2556da1e1980580b5193d2205a742fa9628ce2b22d548e1c"
+        "src/web_template.sd": "c488f87f0a9440ccc70fc41c3acb12af354c340c7915741bf20568b203adb08a",
+        "tests/web_template_test.sd": "c359544ef123c9baa5c14a5957e9a5846bdcc6b98316c43447c710b0ce5fd036"
       },
       "path": "src/web_template",
       "version": "0.1.0"

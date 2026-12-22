@@ -18,7 +18,7 @@ registration, duplicate/method/path validation, route lookup, query-free path
 extraction, permission checks, dependency validation, dependency graph registration and topological startup order, and locale/message helpers. `seed-libs/web_auth` provides local
 password hashing, opaque random token generation, token digest comparison, strict opaque-token cookie extraction,
 session-cookie construction, and CSRF-token generation. `seed-libs/password`
-uses Argon2id through the Linux libsodium runtime. SeedWeb
+uses pure-Seed Argon2id and kernel `getrandom` salts. SeedWeb
 consumes it through `src/seed_web.sd`. Route metadata is represented as parallel string
 lists because the current compiler does not support lists of owning structs
 with string fields. Application code owns handlers and dispatches by stable

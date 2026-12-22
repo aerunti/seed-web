@@ -59,7 +59,7 @@ Accepted decisions are recorded here. Proposals remain marked as proposals. Supe
 
 ## ADR-0008 — Local passwords and opaque sessions use native libsodium
 
-- Status: accepted for the Linux MVP
+- Status: superseded by ADR-0016
 - Context: local authentication needs a password hash and an operating-system
   source of random bytes; Seed's fast hashes are not password hash functions.
 - Decision: `seed-libs/password` uses libsodium Argon2id with t=2, m=19456 KiB,
@@ -134,3 +134,10 @@ Accepted decisions are recorded here. Proposals remain marked as proposals. Supe
 - Context: the pilot uses PostgreSQL, while internal teams may standardize on MySQL/MariaDB or SQLite; SeedWeb deployments may sit behind usher, nginx, Apache httpd, or Caddy for TLS termination.
 - Decision: keep PostgreSQL as the primary production target and add MySQL/MariaDB and SQLite through one neutral persistence contract with a common test suite. Test PostgreSQL and MySQL/MariaDB in disposable Podman containers and SQLite as an embedded backend. Validate proxy behavior automatically for usher, nginx, Apache httpd, and Caddy, with versioned reference configurations and the project generator emitting deployment configuration for all four.
 - Consequences: backend-specific features stay outside the common contract and must fail closed on unsupported adapters; SQLite's single-writer semantics are documented explicitly. Proxy compatibility issues are fixed in shared framework/library code, and the current PostgreSQL-only implementation and direct loopback setup remain in place until their neutral/proxy suites pass.
+
+## ADR-0016 — Local passwords use pure-Seed Argon2id
+
+- Status: accepted; supersedes the libsodium runtime choice in ADR-0008
+- Context: external cryptography runtimes complicate builds and differ by SONAME across hosts; the kernel already provides `getrandom` and anonymous `mmap`. The local-auth dependency on libsodium was the only one in seed-libs/password.
+- Decision: `seed-libs/crypto` implements BLAKE2b and Argon2id v1.3 in pure Seed; `seed-libs/password` maps the Argon2id matrix per call with anonymous mmap, gets salts from `getrandom`, keeps the same `$argon2id$v=19$...` encoded format, and drops `libsodium` from `system_requires`. `seed-libs/web_auth` keeps the same opaque 256-bit tokens, SHA-256 digest storage, constant-time comparison, and cookie helpers using kernel randomness.
+- Consequences: local-auth consumers need no system crypto library, and existing libsodium-produced hashes verify unchanged. Pure-Seed hashing is slower than C libsodium, so deployments should measure the work factor on their hardware. The Argon2id memory matrix is not charged to the task arena and is released before the call returns.

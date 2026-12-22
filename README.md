@@ -89,8 +89,10 @@ example with `seedc examples/auth/main.sd /tmp/seed-web-auth-example`.
 
 `tools/vendor.sd` copies the required `seed-libs` packages from
 `/opt/sandbox/seed-libs` by default (`SEED_LIBS` overrides). The project uses
-current `.build/` Seed binaries (`seed_project`, `seeddeps`, `seedc`). Runtime
-auth/request-ID examples require `libsodium.so.23`.
+current `.build/` Seed binaries (`seed_project`, `seeddeps`, `seedc`). The
+local-auth path uses pure-Seed Argon2id and kernel `getrandom`; no system
+cryptography library is required. Runtime PostgreSQL examples still require
+`libpq.so.5`.
 
 ## Create a project
 

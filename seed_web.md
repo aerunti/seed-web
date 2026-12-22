@@ -147,9 +147,11 @@ fn main() {
 - **File I/O:** `try_read_file(path)` returns `Result.Ok(text)` / `Result.Err(...)`;
   `match` on it. A missing path, directory, or read error must map to the
   specified error code, not an uncaught crash.
-- **Native linkage:** packages using crypto/postgres pull `libsodium`,
-  `libssl`, `libpq`. Prefer minimal imports when they are not needed and check
-  runtime libraries are available on the host.
+- **Native linkage:** packages using TLS/HTTPS or postgres pull `libssl`,
+  `libpq`. Password hashing and the crypto package are pure Seed over kernel
+  `getrandom`/`mmap` and pull no external cryptography library. Prefer minimal
+  imports when they are not needed and check runtime libraries are available
+  on the host.
 - **Isolation:** do not modify `spec/`, `toolchain/`, or other languages'
   directories. `build.sd` must clean artifacts with `BUILD_CLEAN=1`, compile
   from scratch to `./logstats`, and support incremental builds otherwise.
