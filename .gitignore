@@ -3,3 +3,5 @@
 /.seed.lock.writer
 /config/identity.env
 /config/oidc.env
+src/deps/
+.seed/

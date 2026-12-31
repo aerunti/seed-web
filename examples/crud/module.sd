@@ -3,7 +3,7 @@
 // template rendering. Runs on SQLite locally and on PostgreSQL/MySQL through
 // the same persist contract.
 import "../../src/seed_web.sd";
-import "../../src/persist/src/persist.sd";
+import "../../src/deps/seedlibs/persist/src/persist.sd";
 
 const CRUD_TITLE_MAX = 120;
 const CRUD_PRIORITY_MAX = 5;

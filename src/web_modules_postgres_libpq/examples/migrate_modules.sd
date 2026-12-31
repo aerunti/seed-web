@@ -1,4 +1,4 @@
-import "../../postgres/src/postgres_ffi.sd";
+import "../../deps/seedlibs/postgres/src/postgres_ffi.sd";
 import "../src/web_modules_postgres_libpq.sd";
 
 fn main() {

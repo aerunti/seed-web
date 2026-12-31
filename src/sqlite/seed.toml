@@ -1,8 +1,0 @@
-[package]
-name = "sqlite"
-version = "0.1.0"
-kind = "lib"
-system_requires = ["libsqlite3.so.0"]
-
-[dependencies]
-db = "../db"

@@ -1,4 +1,4 @@
-import "../src/http/src/http.sd";
+import "../src/deps/seedlibs/http/src/http.sd";
 import "std.os";
 fn main() {
   let address = buffer(4); address[0] = 127; address[3] = 1;

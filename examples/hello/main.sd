@@ -1,7 +1,7 @@
 import "../../src/seed_web.sd";
-import "../../src/http/src/http.sd";
-import "../../src/password/src/password.sd";
-import "../../src/web_template/src/web_template.sd";
+import "../../src/deps/seedlibs/http/src/http.sd";
+import "../../src/deps/seedlibs/password/src/password.sd";
+import "../../src/deps/seedlibs/web_template/src/web_template.sd";
 
 fn render_page(template: string, keys: List[string],
     values: List[string]) -> string {
