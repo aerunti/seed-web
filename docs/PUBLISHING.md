@@ -1,6 +1,8 @@
 # Versioned package publication
 
-> Status: experimental offline bundles. The compatibility policy in
+> Status: experimental offline bundles. `tools/publish-bundle.sd` still targets
+> the pre-pin vendored `src/<name>` layout and has not been ported to the
+> pinned `seed-libs` git dependency (`seed.toml`/`seed.lock`/`src/deps/`). The compatibility policy in
 > `VERSIONING.md` is still a proposal awaiting product-owner approval; these
 > bundles are **not** a stable public-release promise. Do not publish them to a
 > public registry or tag a stable release until the release gates and external

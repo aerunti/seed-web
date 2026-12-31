@@ -78,14 +78,12 @@ scaffold:
 - `seed-libs/web_auth_oidc_config/examples/load_config.sd`
 - `seed-libs/web_modules_postgres_libpq/examples/migrate_modules.sd`
 
-Versioned offline bundles can be produced and verified with
-`tools/publish-bundle.sd` (see `PUBLISHING.md`): the artifact contains the
-dependency package closure, `index.json` with versions and digests,
-`checksums.sha256`, migration/publication/benchmark docs, and evidence; a clean
-consumer project is built against the extracted bundle during verification.
-There is no public network package registry or approved stable compatibility
-policy yet — the proposal in `VERSIONING.md` remains under review, and the
-current experimental `0.1.0` bundles are not a stable API promise.
+The legacy offline bundle tool (`tools/publish-bundle.sd`, see `PUBLISHING.md`)
+still targets the pre-pin vendored `src/<name>` layout and has not been ported
+to the pinned-dependency layout. There is no public network package registry or
+approved stable compatibility policy yet — the proposal in `VERSIONING.md`
+remains under review, and the current experimental `0.1.0` bundles are not a
+stable API promise.
 
 The SeedWeb composite package and `tools/new-project.sd` are conveniences for
 starting an application. Existing applications can use individual
