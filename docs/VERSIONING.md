@@ -11,11 +11,11 @@ a stability guarantee. The implementation is assembled from separately versioned
 packages in seed-libs.
 
 seed.lock records exact dependency versions and file digests for reproducible
-resolution. tools/vendor.sd copies selected library sources into src/ and writes
-VENDORED with source revisions and package content digests. For a reproducible
-checkout, update the dependency lock and vendor snapshot together, then run
-dependency verification and a clean build. A package version alone does not
-identify the source without the matching lock and vendor metadata.
+resolution. seed.toml pins seed-libs as a git dependency (tag or rev); seed pkg
+resolve fetches it into src/deps/seedlibs and seed.lock pins every file hash.
+For a reproducible checkout, commit seed.toml and seed.lock (not src/deps/),
+update them together, then run dependency verification and a clean build. A
+package version alone does not identify the source without the matching lock.
 
 `tools/publish-bundle.sd` freezes the current dependency closure into an
 experimental offline bundle (`seedweb-<version>.tar.gz` + `.sha256`): `index.json`
@@ -62,5 +62,5 @@ complete the release checklist. Demonstrate an upgrade from the preceding
 Codekeep schema with populated users, systems, memberships, and demands; verify
 that permissions and audit history survive. Demonstrate backup and restore on
 the documented Linux x86-64 environment. Verify from a clean checkout using the
-committed seed.lock and VENDORED snapshot.
+committed seed.lock and pinned seed-libs tag/rev.
 

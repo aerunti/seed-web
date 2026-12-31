@@ -10,7 +10,7 @@ Build on a compatible Linux x86-64 environment with the Seed toolchain and requi
 tools/build.sd
 ```
 
-Review and archive the source revision, `seed.lock`, `VENDORED`, and resulting binary together. Keep application configuration and credentials outside the release tree. `tools/auth-server.sd` reads `config/identity.env`; point that path to a root-managed file, for example with a symlink to `/etc/seedweb/identity.env`. Store the PostgreSQL password in the service account's `.pgpass` (mode `0600`), not in the environment file. Keep OIDC client secrets in a separately protected configuration file and set `OIDC_CONFIG_FILE` to its absolute path.
+Review and archive the source revision, `seed.toml`, `seed.lock`, and resulting binary together. Keep application configuration and credentials outside the release tree. `tools/auth-server.sd` reads `config/identity.env`; point that path to a root-managed file, for example with a symlink to `/etc/seedweb/identity.env`. Store the PostgreSQL password in the service account's `.pgpass` (mode `0600`), not in the environment file. Keep OIDC client secrets in a separately protected configuration file and set `OIDC_CONFIG_FILE` to its absolute path.
 
 ## Link an OIDC identity to a local account
 
@@ -88,7 +88,7 @@ umask 077
 pg_dump --format=custom --file="seedweb-$(date -u +%Y%m%dT%H%M%SZ).dump" --host="$PG_HOST" --port="$PG_PORT" --username="$PG_USER" "$PG_DATABASE"
 ```
 
-Set those `PG_*` variables from the protected identity configuration in the backup operator's environment, including `PGSSLMODE` when the database requires TLS; do not print secrets or place a database password in command-line arguments. The password should be supplied via the protected `.pgpass`. Protect the dump as sensitive identity data. Store the corresponding release revision, lockfile, vendored manifest, and configuration version with backup metadata.
+Set those `PG_*` variables from the protected identity configuration in the backup operator's environment, including `PGSSLMODE` when the database requires TLS; do not print secrets or place a database password in command-line arguments. The password should be supplied via the protected `.pgpass`. Protect the dump as sensitive identity data. Store the corresponding release revision, lockfile, and configuration version with backup metadata.
 
 For a restore drill, create a separate empty recovery database, set its host, port, database, and user in the backup operator's environment, then restore with `pg_restore --no-owner --host="$RECOVERY_PG_HOST" --port="$RECOVERY_PG_PORT" --username="$RECOVERY_PG_USER" --dbname="$RECOVERY_PG_DATABASE" <dump-file>`. Supply its password through a restricted `.pgpass`. Start the matching application release against that database and verify readiness, account login, sessions, roles, and application records. Replace the target database only through a separately reviewed maintenance procedure. Record restore duration and verify that the restored schema matches the selected binary. A successful dump command alone does not prove recoverability.
 

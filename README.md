@@ -68,7 +68,6 @@ evidence.
 From the SeedWeb project root on Linux:
 
 ```sh
-seed tools/vendor.sd
 /opt/sandbox/seed-lang/.build/seeddeps resolve .
 /opt/sandbox/seed-lang/.build/seeddeps install .
 /opt/sandbox/seed-lang/.build/seeddeps verify .
@@ -87,18 +86,19 @@ public; `GET /demandas` requires `demand.read` and `POST /demandas` requires
 writes credential-free JSON completion logs. Build the local-auth helper
 example with `seedc examples/auth/main.sd /tmp/seed-web-auth-example`.
 
-`tools/vendor.sd` copies the required `seed-libs` packages from
-`/opt/sandbox/seed-libs` by default (`SEED_LIBS` overrides). The project uses
-current `.build/` Seed binaries (`seed_project`, `seeddeps`, `seedc`). The
-local-auth path uses pure-Seed Argon2id and kernel `getrandom`; no system
-cryptography library is required. Runtime PostgreSQL examples still require
-`libpq.so.5`.
+`seed.toml` declares `seed-libs` as a pinned git dependency (`v0.1.1`);
+`seeddeps resolve` (or `seed pkg resolve`) fetches it into `src/deps/seedlibs`
+and `seed.lock` pins the tree. `src/deps/` is ignored by git; `seed.lock` is
+committed. The project uses current `.build/` Seed binaries (`seed_project`,
+`seeddeps`, `seedc`). The local-auth path uses pure-Seed Argon2id and kernel
+`getrandom`; no system cryptography library is required. Runtime PostgreSQL
+examples still require `libpq.so.5`.
 
 ## Create a project
 
 The generator needs the Seed compiler and project tools (`make toolchain
-seed-tools` in a Seed checkout). It creates a runnable starter from the checked-in
-package snapshot, resolves/verifies its lockfile, and compiles the starter and
+seed-tools` in a Seed checkout). It creates a runnable starter pinned to
+`seed-libs v0.1.1`, resolves/verifies its lockfile, and compiles the starter and
 bootstrap utility:
 
 ```sh
@@ -130,4 +130,4 @@ remains open.
 
 ## License
 
-MIT (`LICENSE`). Vendored `seed-libs` packages retain their upstream license.
+MIT (`LICENSE`). External `seed-libs` packages retain their upstream license.

@@ -16,12 +16,11 @@
    the bundle, and run `sha256sum -c checksums.sha256` inside it. Compare its
    `index.json` package versions with the versions currently used by the
    application.
-3. **Resolve in a clean consumer.** Copy the new `packages/<name>` directories
-   into the application's dependency paths (or replace the vendored snapshot),
-   run `seed_project pkg resolve .` and `pkg install .`, review the `seed.lock`
-   diff, then run `pkg verify .`. Never hand-edit `seed.lock`; keep it with
-   the application. The publication script validates this flow on a fresh
-   consumer and confirms tampering fails verification.
+3. **Resolve in a clean consumer.** Update the pinned `seed-libs` `tag`/`rev`
+   in `seed.toml`, run `seed pkg resolve` and `seed pkg install`, review the
+   `seed.lock` diff, then run `seed pkg verify`. Never hand-edit `seed.lock`;
+   keep it with the application. The publication script validates this flow on
+   a fresh consumer and confirms tampering fails verification.
 4. **Review behavior changes.** Read `CHANGELOG.md`, this guide, and
    `docs/SPECS.md`. Check middleware/dispatch contracts, template syntax
    (`{{#if}}`, `{{#each}}`, partials), response security headers, input helpers,

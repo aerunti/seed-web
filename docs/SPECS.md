@@ -6,10 +6,11 @@
 
 SeedWeb is an application framework library built on Seed and `seed-libs`,
 outside the language core. Linux x86-64 is the initial target. SeedWeb is
-licensed under the MIT License (`LICENSE`); vendored `seed-libs` packages retain
+licensed under the MIT License (`LICENSE`); external `seed-libs` packages retain
 their upstream notices. The first runnable example composes SeedWeb route APIs
-with `seed-libs/http` and `seed-libs/net`; `tools/vendor.sd` materializes those
-packages for local builds and records their source revision.
+with `seed-libs/http` and `seed-libs/net`. `seed.toml` pins `seed-libs` as a
+git dependency (`v0.1.1`); `seed pkg resolve` fetches `src/deps/seedlibs` and
+`seed.lock` records the resolved file hashes.
 
 ## Implemented core
 

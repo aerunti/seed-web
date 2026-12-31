@@ -12,7 +12,7 @@ supplies `demand.read` to the request context.
 From the SeedWeb project root on Linux:
 
 ```sh
-seed tools/vendor.sd
+seed pkg resolve && seed pkg install
 /opt/sandbox/seed-lang/.build/seedc examples/hello/main.sd /tmp/seedweb-hello
 chmod +x /tmp/seedweb-hello
 /tmp/seedweb-hello 8080

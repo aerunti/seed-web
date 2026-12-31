@@ -48,25 +48,27 @@ A path dependency requires the referenced checkout to be present at build time.
 The generated lockfile records resolved dependency content for verification;
 keep it with the application.
 
-## Reproducible application snapshots
+## Reproducible application dependencies
 
-For deployments or build environments that should not depend on a sibling
-checkout, vendor the selected packages into the application and commit the
-result together with `seed.lock`. SeedWeb's own `tools/vendor.sd` is the
-reference implementation: it copies packages from `seed-libs`, preserves
-their licenses, and records source revisions and package digests in
-`VENDORED`. Application teams can use that workflow or vendor the exact
-packages they consume.
+SeedWeb declares `seed-libs` as a pinned git dependency in `seed.toml`:
 
-The vendored snapshot is the build input. Updating it means reviewing the
-package changes, updating the lockfile and snapshot metadata together, and
-rebuilding the application. A lockfile or digest proves which source was used;
-it does not imply a compatibility guarantee.
+```toml
+[dependencies.seedlibs]
+git = "https://github.com/aerunti/seed-libs"
+tag = "v0.1.1"
+```
+
+`seed pkg resolve` fetches it into `src/deps/seedlibs` and writes every file
+hash to `seed.lock`; `install`, `verify` and builds never touch the network.
+Commit `seed.toml` and `seed.lock`, and ignore `src/deps/` and `.seed/`.
+Updating the dependency means changing `tag`/`rev`, re-running `seed pkg
+resolve`/`seed pkg install`, reviewing the lock diff and rebuilding. A lockfile
+proves which source was used; it does not imply a compatibility guarantee.
 
 ## Current distribution status
 
-The reusable packages live in `seed-libs` and can be consumed through local
-path dependencies or a vendored project snapshot. Independent consumer examples
+The reusable packages live in `seed-libs` and are consumed as the pinned git
+dependency above (or local path dependencies during development). Independent consumer examples
 in these packages demonstrate their public APIs without depending on the SeedWeb
 scaffold:
 

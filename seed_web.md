@@ -7,28 +7,28 @@ description: Practical guide for using the SeedWeb framework and the Seed runtim
 
 Use this when implementing a program in Seed with SeedWeb available. SeedWeb is
 a modular Seed framework: pick only the packages you need; the HTTP server and
-scaffold are optional. The framework source lives in `seed-web/src/` (packages
-are copies of `seed-libs` plus `seed_web.sd` as the aggregator).
+scaffold are optional. The framework source lives in `seed-web/src/`
+(`seed_web.sd` as the aggregator); reusable packages come from the pinned
+`seed-libs` dependency in `seed.toml`.
 
 ## Workspace and imports
 
-- In the devtime workspace, `impl/seed/` has symlinks:
-  - `seed_web -> ../../toolchain/seed-web/src`
-  - `fs/`, `text/`, `cli/` (and usually other `seed-libs` packages via
-    `../../toolchain/seed-libs/<pkg>`; create a relative symlink inside
-    `impl/seed/` if a package is needed, e.g. `sort`)
+- Declare `seed-libs` as a pinned git dependency in `seed.toml`, then run
+  `seed pkg resolve` and `seed pkg install`. Sources land in
+  `src/deps/seedlibs/<pkg>`; `src/deps/` is ignored and `seed.lock` is
+  committed.
 - Compile with `seedc <input.sd> <output>` then `chmod +x <output>`.
   `seedc --check <input.sd>` type-checks without producing a binary.
 - Imports resolve relative to the source file. Prefer minimal imports:
-  - `import "seed_web/web_framework/src/web_framework.sd";` — routing,
+  - `import "deps/seedlibs/web_framework/src/web_framework.sd";` — routing,
     validation/parsing helpers, middleware, responses, modules. Pulls
     `i18n` and `http` only.
-  - `import "seed_web/web_template/src/web_template.sd";` — escaped `{{key}}`
-    HTML templates.
-  - `import "seed_web/seed_web.sd";` — aggregator for full web apps; it also
+  - `import "deps/seedlibs/web_template/src/web_template.sd";` — escaped
+    `{{key}}` HTML templates.
+  - `import "seed_web.sd";` — aggregator for full web apps; it also
     pulls postgres/libpq, crypto/ssl/sodium, auth, OIDC, templates, etc.
     Avoid it for small CLI tools unless those packages are needed.
-  - Base packages: `text/src/text.sd`, `sort/src/sort.sd`, `fs/src/fs.sd`.
+  - Base packages: `deps/seedlibs/text/src/text.sd`, `deps/seedlibs/fs/src/fs.sd`.
 - `web_framework` is a valid SeedWeb package for non-HTTP programs too: call
   its reusable parsing/validation helpers and document the SeedWeb API used.
 
@@ -96,13 +96,13 @@ are copies of `seed-libs` plus `seed_web.sd` as the aggregator).
   migrations (`tools/migrate.sd`), bootstrap (`tools/auth-bootstrap.sd`), and
   server wrapper (`tools/auth-server.sd`). See `seed-web/README.md`,
   `docs/PACKAGES.md`, `docs/FIRST_MODULE.md`, `docs/DEPLOYMENT.md`, and
-  `src/web_framework/README.md`.
+  `src/deps/seedlibs/web_framework/README.md`.
 
 ## Minimal CLI pattern
 
 ```seed
-import "text/src/text.sd";
-import "seed_web/web_framework/src/web_framework.sd";
+import "deps/seedlibs/text/src/text.sd";
+import "deps/seedlibs/web_framework/src/web_framework.sd";
 
 fn fail(msg: string, code: int) {
   let b = bytes(msg + "\n");

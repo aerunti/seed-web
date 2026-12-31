@@ -10,7 +10,7 @@ store only the session digest with user id, expiry, and revocation state in its
 database; load and revoke sessions per request; validate CSRF tokens on
 state-changing routes; and rate-limit login attempts.
 
-Build after running `tools/vendor.sd` from the SeedWeb root:
+Build after resolving the pinned dependencies from the SeedWeb root (`seed pkg resolve && seed pkg install`):
 
 ```sh
 /opt/sandbox/seed-lang/.build/seedc examples/auth/main.sd /tmp/seed-web-auth-example
